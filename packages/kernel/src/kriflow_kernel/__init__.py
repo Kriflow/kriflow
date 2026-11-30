@@ -23,6 +23,10 @@ AGENT_TOOLS = {
 provides, not a Connector, so they have no package, version or Credentials. Shared here because
 Workflows checks the names, Swarm grants them and Connectors keeps them free."""
 
+SESSION_FILL = "session"
+"""A Skill Pack request table's fill that names no connector: the session fills the request
+itself. Shared here because Learning reads it and Connectors keeps it free as a name."""
+
 
 def posts_privately(private_when: Mapping[str, Any], params: Mapping[str, Any]) -> bool:
     """Whether a publish stage's own `params` set every value its connector's `private_when`
@@ -33,6 +37,7 @@ def posts_privately(private_when: Mapping[str, Any], params: Mapping[str, Any]) 
 
 __all__ = [
     "AGENT_TOOLS",
+    "SESSION_FILL",
     "MIGRATIONS",
     "Event",
     "local_time_problem",

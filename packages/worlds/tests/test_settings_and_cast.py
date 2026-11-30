@@ -249,7 +249,9 @@ def test_a_new_world_pins_no_skill_pack_and_a_pin_is_a_setting(worlds: Worlds) -
 def test_a_worlds_request_table_is_a_setting_empty_until_set(worlds: Worlds) -> None:
     world = worlds.create("Shorts")
     assert world.skill_pack_requests == {}
-    table = {"craft": {"file": "tools/requests.json", "fills": {"render": "sketch"}}}
+    # a fill names a connector, or `session`: the session fills it itself (issue 638)
+    fills = {"render": "sketch", "captions": "session"}
+    table = {"craft": {"file": "tools/requests.json", "fills": fills}}
     made = worlds.configure(world.id, {"skill_pack_requests": table})
     assert made is not None and made.skill_pack_requests == table
     assert worlds.get(world.id) == made

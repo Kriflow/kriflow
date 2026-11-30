@@ -910,8 +910,14 @@ or not, across a joined line, by a glob that can match `..` (`.?`, `.*`), or thr
 as a marker. A marker counts only under its pack's name. It reads the command's text only: a write into a
 pinned install, or a path a variable or a script puts together, is the sandbox's to deny, and
 it does. The prompt also carries generated lines about each pinned pack: where it is, and which of
-the connectors lent to the stage fills which of the pack's requests (the World's request table,
-Skill Packs, below); a World with no pin gets none. Its params `model` (over the
+the connectors lent to the stage fills which of the pack's requests, or which the session fills
+itself (the World's request table, Skill Packs, below); a World with no pin gets none. The
+install of the package the session renders with (its `connector`, else its own) is readable too,
+never writable, in the sandbox and the hooks alike, and named in the prompt (`The package <name>
+this build renders with is installed at <path>: ...`): what that install brought, such as the
+Chrome Headless Shell remotion_render downloads, serves the session's own tools (`remotion still
+--browser-executable=...`), which then never download one. Another version of it, and every
+other package, stay denied with the rest of the data directory. Its params `model` (over the
 world's worker model, the Cast), `max_turns` (80) and `minutes` (20) set the session's model and
 limits. It is logged, costed against the run's Budget and stopped by it like any agent; failing
 twice, or running out of time, fails the stage with the builder's last log lines. Then the
@@ -1528,12 +1534,20 @@ proposal is decided.
 
 ### Skill Packs
 
-A Skill Pack is a pinned release of skills kept outside Kriflow, in a git repo of its own: one or
-more folders each holding `skills/<name>/SKILL.md`, beside whatever shared files the skills cite
-(conventions, lists, scripts). Kriflow installs a release once, a World pins the version it runs,
-and every agent of that World loads the pack's skills from that one install. Kriflow reads two
-things in the tree and no more: where the skill folders are, and the ids in the one list of
-requests a World's table names (Requests, below). All else in it is opaque. There is no page for this yet;
+A Skill Pack is a pinned release of skills kept outside Kriflow, in a git repo of its own, laid
+out as Claude Code's plugin marketplaces are: `.claude-plugin/marketplace.json` names its plugins
+and their folders (`"source": "./plugins/craft"`), each holding `skills/<name>/SKILL.md`, beside
+whatever shared files the skills cite (conventions, lists, scripts). A repo with no marketplace
+manifest is one folder of skills, `skills/<name>/SKILL.md` at its root. Only this default
+layout is read: a plugin's custom `skills` paths (in its `plugin.json` or its marketplace entry)
+are not, and a plugin listed twice counts once. The skills are read off the install every time,
+so an install made before this rule (issue 638) lists its skills by it from the next stage on;
+an install whose manifest no longer parses lists none, logged, and install refuses such a
+manifest. Kriflow installs a
+release once, a World pins the version it runs, and every agent of that World loads the pack's
+skills from that one install. Kriflow reads two things in the tree and no more: where the skill
+folders are, and the ids in the one list of requests a World's table names (Requests, below).
+All else in it is opaque. There is no page for this yet;
 the operator uses `kriflow-skill-packs` in the api container (it calls `/api/skill-packs`, with
 an API token of the whole server from the Tokens page in `KRIFLOW_API_TOKEN`), or the same
 endpoints from a signed-in session.
@@ -1550,6 +1564,12 @@ ks requests <world id> craft requests.json render=renderer voice=tts
 ks suggestions                                   # GET  /api/skill-packs/suggestions
 ```
 
+- A pack's skills are exactly the ones Claude Code's plugin loader would list: for each plugin the
+  marketplace manifest names by a `./` path inside the pack, `<plugin>/skills/<name>/SKILL.md`,
+  one level deep, no hidden name. A skill of a vendored submodule, of a hidden folder (`.claude/
+  skills/...`) or of a folder no plugin is stays in the install as a file the skills may cite,
+  never loaded. A plugin whose source is not a path in the pack (a GitHub repo) lists nothing; a
+  manifest that does not parse refuses the install with a 422.
 - Install: the source is an https git URL (no credentials in it) or the absolute path of a local
   repo, and the tag is the release: a branch or a commit is refused. The tree at that tag lands
   whole and unchanged in `<data dir>/skill-packs/<pack>/<tag>/` (without `.git`), so a skill's
@@ -1622,7 +1642,9 @@ ks suggestions                                   # GET  /api/skill-packs/suggest
   dropped brings back the World's own it had set aside.
 - Unpin: the pack's skills leave the World and every skill it had set aside loads again.
 - Swarm, planner and judge agents may Read the pinned pack's whole folder, so a skill's
-  reference files and the pack's shared files open by path. A Build Session loads no skills
+  reference files and the pack's shared files open by path, and their prompts carry the same
+  generated line a Build Session's does, `The Skill Pack <pack> <version> is at <path>: yours to
+  read.` (no scripts: they have no shell), and the fill lines for the stage's own `tools`. A Build Session loads no skills
   but reads the pinned pack's folder and runs its scripts (Build Sessions, above), read-only.
   A version the World does not pin is readable by neither. Both read the pin off one marker
   link per pinned pack, `worlds/<id>/skill-packs/<pack>` to the install, which the sync writes
@@ -1635,15 +1657,19 @@ ks suggestions                                   # GET  /api/skill-packs/suggest
   with the file, `<file>#<key>` (`tools/list.json#orders`): that key is then the only one read,
   and it must hold a list. `ks requests <world id> <pack> <file>
   <request>=<connector> ...` sets the World's request table for a pack it pins: where that list
-  is in the install, and which connector fills which request in this World, replaced whole
+  is in the install, and which connector fills which request in this World, or `session`, which
+  says the session fills it itself with the pack's own skills in its own shell (so no
+  connector may be named `session`: adding or enabling one is refused, and a connector given
+  that name before the reservation must be renamed), replaced whole
   (422 when the World does not pin the pack, the pinned version has no such file, or the list
   has no such request). It is one of the World's settings (`skill_pack_requests`), changed only
   here, and dropped for a pack on unpin. A Build Session's prompt then carries generated lines,
   never hand-written: `The Skill Pack <pack> <version> is at <path>: ...` for each pinned pack,
   and `Its request <id> is filled by the connector <name>.` for each request in the table that
   the pinned version's list still names and whose connector is lent to that stage (the
-  package's own `[build_session].tools` connector, and each one `params.tools` names). Nothing
-  lent, or no table, gives the path line alone; no pin gives no lines.
+  package's own `[build_session].tools` connector, and each one `params.tools` names), or `Its
+  request <id> is filled by this session itself, with the pack's own skills.` for each one filled
+  by `session`. Nothing lent, or no table, gives the path line alone; no pin gives no lines.
 - A run records the packs its stages loaded as `skill_packs` (pack to version, the World's pins
   when each such stage started) on `GET /api/runs/<id>`, beside the Connector Package versions
   its workflow version pins.

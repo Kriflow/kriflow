@@ -1,6 +1,7 @@
-"""A tiny made-up Skill Pack as a git repo with two tags, for tests: a folder with two
-skills and a reference file, and the pack's shared files beside it."""
+"""A tiny made-up Skill Pack as a git repo with two tags, for tests: a plugin marketplace whose
+plugin folder holds two skills and a reference file, and the pack's shared files beside it."""
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -32,14 +33,24 @@ def release(repo: Path, tag: str) -> None:
     git(repo, "tag", tag)
 
 
+def marketplace(*plugins: str) -> str:
+    """A `.claude-plugin/marketplace.json` naming each plugin folder of the pack."""
+    listed = [{"name": p, "source": f"./{p}"} for p in plugins]
+    return json.dumps({"name": "craft", "plugins": listed}) + "\n"
+
+
+MARKETPLACE = ".claude-plugin/marketplace.json"
+
+
 def pack_repo(folder: Path) -> Path:
-    """`folder` as a repo tagged v1 (skills hooks and pacing) and v2 (hooks changed, pacing gone,
-    cuts new), with a branch `next` that is no release."""
+    """`folder` as a repo tagged v1 (plugin shorts: skills hooks and pacing) and v2 (hooks
+    changed, pacing gone, plugin edit new with cuts), with a branch `next` that is no release."""
     folder.mkdir(parents=True)
     git(folder, "init", "--quiet", "-b", "main")
     put(
         folder,
         {
+            MARKETPLACE: marketplace("shorts"),
             "CONVENTIONS.md": "Shots are numbered.\n",
             "requests.json": '[{"request": "render"}]\n',
             "scripts/check.py": "print('ok')\n",
@@ -53,6 +64,7 @@ def pack_repo(folder: Path) -> Path:
     put(
         folder,
         {
+            MARKETPLACE: marketplace("shorts", "edit"),
             "shorts/skills/hooks/SKILL.md": HOOKS.replace("Open on", "Start with"),
             "edit/skills/cuts/SKILL.md": CUTS,
         },

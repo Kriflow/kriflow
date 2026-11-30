@@ -9,8 +9,19 @@ from pathlib import Path
 import pytest
 from test_learning import SHARED, WORLD, FakeAsk, run_event, sent_back, write_shared
 
+from kriflow_kernel import SESSION_FILL
 from kriflow_learning import Learning, PackError, PackSkill, SkillPacks
-from kriflow_learning.fake import CUTS, HOOKS, PACING, git, pack_repo, put, release
+from kriflow_learning.fake import (
+    CUTS,
+    HOOKS,
+    MARKETPLACE,
+    PACING,
+    git,
+    marketplace,
+    pack_repo,
+    put,
+    release,
+)
 
 OWN = "---\nname: hooks\ndescription: The World's old copy.\n---\n\nAn old hook rule.\n"
 
@@ -37,6 +48,7 @@ def test_install_keeps_the_release_tree_and_versions_sit_side_by_side(
     v1, v2 = tmp_path / "skill-packs/craft/v1", tmp_path / "skill-packs/craft/v2"
     kept = sorted(str(p.relative_to(v1)) for p in v1.rglob("*") if p.is_file())
     assert kept == [
+        ".claude-plugin/marketplace.json",
         "CONVENTIONS.md",
         "requests.json",
         "scripts/check.py",
@@ -140,6 +152,109 @@ def test_a_submodule_comes_with_the_pack_and_a_link_to_nothing_refuses_the_insta
             learning.packs.install(str(repo), tag)
     assert [p.name for p in (tmp_path / "skill-packs/craft").iterdir() if p.is_dir()] == ["v3"]
     assert not list((tmp_path / "skill-packs").glob(".incoming-*"))  # no scraps
+
+
+def test_a_packs_skills_are_its_plugins_own_and_never_a_vendored_or_hidden_one(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    """Issue 638: the skills Claude Code's plugin loader would list, `<plugin>/skills/<name>/
+    SKILL.md` for each plugin the marketplace manifest names, and nothing else: not a vendored
+    submodule's skills, not a hidden folder's, not a folder no plugin is."""
+    lent = tmp_path / "src" / "lent"  # someone else's repo of skills, vendored as a submodule
+    lent.mkdir()
+    git(lent, "init", "--quiet", "-b", "main")
+    put(lent, {"skills/review/SKILL.md": CUTS, ".claude/skills/hygiene/SKILL.md": CUTS})
+    release(lent, "v1")
+    local = ("-c", "protocol.file.allow=always")
+    git(repo, *local, "submodule", "--quiet", "add", "../lent", "shorts/vendor/lent")
+    put(
+        repo,
+        {
+            "shorts/.claude/skills/hidden/SKILL.md": CUTS,
+            "shorts/skills/.draft/SKILL.md": CUTS,
+            "shorts/references/skills/deep/SKILL.md": CUTS,
+            "loose/skills/stray/SKILL.md": CUTS,  # a folder no plugin is
+            "skills/top/SKILL.md": CUTS,  # the root is no plugin here either
+        },
+    )
+    release(repo, "v3")
+    pack = learning.packs.install(str(repo), "v3")
+    assert pack.skills == ["cuts", "hooks"]
+    v3 = tmp_path / "skill-packs/craft/v3"
+    assert (v3 / "shorts/vendor/lent/skills/review/SKILL.md").is_file()  # installed, not a skill
+    learning.pin_pack(WORLD, "craft", "v3")
+    assert [n for n, _, p in loaded(learning) if p] == ["cuts", "hooks"]
+
+    # A plugin at the root (`./`) lists the root's skills folder, and no other.
+    put(repo, {MARKETPLACE: marketplace("shorts").replace("./shorts", "./")})
+    release(repo, "v4")
+    assert learning.packs.install(str(repo), "v4").skills == ["top"]
+    # A source outside the tree, or one that is not a path in it, lists nothing.
+    listed = '{"plugins": [{"name": "far", "source": "../elsewhere"}, {"name": "gh", "source":'
+    put(repo, {MARKETPLACE: listed + ' {"source": "github", "repo": "a/b"}}]}'})
+    release(repo, "v5")
+    assert learning.packs.install(str(repo), "v5").skills == []
+    put(repo, {MARKETPLACE: "{not json"})
+    release(repo, "v6")
+    with pytest.raises(PackError, match="marketplace.json"):
+        learning.packs.install(str(repo), "v6")
+    # A plugin listed twice, however spelled, is one plugin: its skills once, so it installs.
+    put(
+        repo,
+        {MARKETPLACE: marketplace("shorts", "shorts").replace('"./shorts"}]', '"./shorts/"}]')},
+    )
+    release(repo, "v7")
+    assert learning.packs.install(str(repo), "v7").skills == ["hooks"]
+
+
+def test_an_install_whose_manifest_broke_lists_no_skills_and_never_breaks_a_world(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    """Install refuses a manifest that does not parse; one an install made before the manifest
+    was read (or edited since) lists no skills, so listing packs and a World's stages go on."""
+    pack = learning.packs.install(str(repo), "v1")
+    learning.pin_pack(WORLD, "craft", "v1")
+    (tmp_path / "skill-packs/craft/v1" / MARKETPLACE).write_text("{not json")
+    assert (learning.packs.get("craft", "v1") or pack).skills == [] and pack.skills
+    assert [p.skills for p in learning.packs.installed()] == [[]]
+    assert not [n for n, _, p in loaded(learning) if p]
+
+
+def test_a_pack_with_no_marketplace_manifest_has_its_top_level_skills_only(
+    learning: Learning, tmp_path: Path
+) -> None:
+    """A pack that is no plugin marketplace keeps the plain layout: `skills/<name>/SKILL.md` at
+    its root, no deeper, nothing hidden."""
+    repo = tmp_path / "src" / "plain"
+    repo.mkdir(parents=True)
+    git(repo, "init", "--quiet", "-b", "main")
+    put(
+        repo,
+        {
+            "skills/hooks/SKILL.md": HOOKS,
+            "skills/.hidden/SKILL.md": CUTS,
+            "plugin/skills/cuts/SKILL.md": CUTS,
+            "vendor/x/skills/pacing/SKILL.md": PACING,
+        },
+    )
+    release(repo, "v1")
+    assert learning.packs.install(str(repo), "v1").skills == ["hooks"]
+
+
+def test_a_pack_with_no_manifest_whose_skills_sit_in_a_plugin_folder_says_why_it_lists_none(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An install made before the manifest was read (`shorts/skills/...`, no marketplace.json)
+    lists no skills now: the log says so, so a World's lost skills are never silent."""
+    from kriflow_learning.packs import find_skills
+
+    put(tmp_path, {"shorts/skills/cuts/SKILL.md": CUTS})
+    assert find_skills(tmp_path) == {}
+    assert ".claude-plugin/marketplace.json" in caplog.text
+    caplog.clear()
+    put(tmp_path, {"skills/hooks/SKILL.md": HOOKS})
+    assert list(find_skills(tmp_path)) == ["hooks"]
+    assert not caplog.text
 
 
 def test_a_private_repo_token_reaches_git_by_its_environment_only(tmp_path: Path) -> None:
@@ -465,7 +580,7 @@ def test_an_install_records_the_tags_commit_and_a_moved_tag_is_said_plainly(
     assert packs.install(str(repo), "v1").commit == commit
     assert [(p.version, p.commit) for p in packs.installed()] == [("v1", commit)]
     kept = sorted(p.name for p in (tmp_path / "skill-packs/craft/v1").iterdir())
-    assert kept == ["CONVENTIONS.md", "requests.json", "scripts", "shorts"]  # the tree unchanged
+    assert kept == [".claude-plugin", "CONVENTIONS.md", "requests.json", "scripts", "shorts"]
     with pytest.raises(PackError, match=rf"already installed, at commit {commit[:12]}, where"):
         packs.install(str(repo), "v1")
     git(repo, "tag", "--force", "-a", "-m", "moved", "v1", "v2")  # annotated: peeled to a commit
@@ -583,6 +698,34 @@ def test_brief_lines_state_where_the_pack_is_and_which_lent_connector_fills_whic
     ]
     learning.unpin_pack(WORLD, "craft")
     assert learning.brief_lines(WORLD, ["sketch"]) == [] and learning.requests(WORLD) == {}
+
+
+def test_a_request_the_session_fills_itself_and_the_line_an_agent_with_no_shell_gets(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    """Issue 638: a fill may name the session itself (`session`), filled by the pack's own skills
+    in the session's shell, whatever is lent; a connector's name keeps working beside it. An
+    agent with no shell (swarm, planner, judge) gets the same path line, without the scripts."""
+    learning.packs.install(str(repo), "v2")
+    put(repo, {"requests.json": '["render", "captions"]'})
+    release(repo, "v3")
+    learning.packs.install(str(repo), "v3")
+    learning.pin_pack(WORLD, "craft", "v3")
+    learning.set_requests(
+        WORLD, "craft", "requests.json", {"captions": SESSION_FILL, "render": "r"}
+    )
+    v3 = (tmp_path / "skill-packs/craft/v3").resolve()
+    where = f"The Skill Pack craft v3 is at {v3}: yours to read"
+    itself = "Its request captions is filled by this session itself, with the pack's own skills."
+    assert learning.brief_lines(WORLD, []) == [f"{where}, its scripts yours to run.", itself]
+    assert learning.brief_lines(WORLD, ["r"])[1:] == [
+        itself,
+        "Its request render is filled by the connector r.",
+    ]
+    assert learning.brief_lines(WORLD, ["r"], shell=False) == [
+        f"{where}.",
+        "Its request render is filled by the connector r.",
+    ]  # no shell: nothing it could fill itself
 
 
 def test_only_the_list_of_requests_is_read_for_request_ids() -> None:

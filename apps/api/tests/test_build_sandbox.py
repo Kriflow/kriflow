@@ -4,8 +4,10 @@ sandbox is, on this machine's OS sandbox (Seatbelt or bubblewrap): before the fi
 refused `ls .` in the build folder while bubblewrap allowed it."""
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -204,3 +206,68 @@ def test_the_build_sessions_bash_cuts_and_measures_video_with_ffmpeg(tmp_path: P
     done = subprocess.run(node, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
     assert sorted(done.stdout.split()) == ["aac", "h264"], done.stdout
+
+
+PROOF = {
+    "proof/index.ts": 'import {registerRoot} from "remotion";\nimport {Root} from "./Root";\n'
+    "registerRoot(Root);\n",
+    "proof/Root.tsx": 'import {AbsoluteFill, Composition} from "remotion";\n'
+    "const Card = () => <AbsoluteFill style={{background: 'teal'}} />;\n"
+    'export const Root = () => <Composition id="Proof" component={Card}'
+    " durationInFrames={1} fps={30} width={64} height={64} />;\n",
+}
+
+
+@pytest.mark.skipif(
+    not (
+        shutil.which("bwrap")
+        and shutil.which("node")
+        and os.environ.get("KRIFLOW_REMOTION_PROJECT")
+    ),
+    reason="opt-in, on Linux (bubblewrap, as the box; Seatbelt denies Chrome its Mach ports):"
+    " KRIFLOW_REMOTION_PROJECT, a Remotion project with node_modules and a browser",
+)
+def test_the_build_sessions_remotion_cli_renders_a_still_with_the_render_packages_browser(
+    tmp_path: Path,
+) -> None:
+    """Issue 638, on the OS sandbox with no network: the Remotion CLI a build installed tries to
+    download Chrome Headless Shell and is refused; given the browser the render package's
+    install holds (readable, read-only: `installs`), it renders a still. The project is
+    KRIFLOW_REMOTION_PROJECT's, with the browser its `remotion browser ensure` downloaded."""
+    source = Path(os.environ["KRIFLOW_REMOTION_PROJECT"])
+    data = tmp_path / "data"
+    world = data / "worlds/w"
+    folder = world / "runs/r/video/build"
+    install = data / "packages/remotion_render/1.2.0"
+    browsers = install / "node_modules/.remotion"
+    folder.parent.mkdir(parents=True)
+    browsers.parent.mkdir(parents=True)
+    clone = ["cp", "-cR"] if sys.platform == "darwin" else ["cp", "-R"]  # APFS clones, fast
+    subprocess.run([*clone, str(source / "node_modules/.remotion"), str(browsers)], check=True)
+    folder.mkdir()
+    subprocess.run([*clone, str(source / "node_modules"), str(folder / "node_modules")], check=True)
+    shutil.rmtree(folder / "node_modules/.remotion")  # the build has none of its own
+    for name, text in PROOF.items():
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_text(text)
+    (data / "npm-cache").mkdir()
+    rules = build.lend(build.sandbox(folder, world, data, data / "npm-cache", []), [install])
+    names = ("chrome-headless-shell", "headless_shell")
+    shell = next(p for p in browsers.resolve().rglob("*") if p.name in names and p.is_file())
+    # The sandbox's TMPDIR, writable in it, which Claude Code makes before a session's first
+    # command and this harness must make itself: Chrome's profile goes there.
+    Path("/tmp/claude").mkdir(exist_ok=True)
+    still = "node_modules/.bin/remotion still proof/index.ts Proof out.png --frame=0"
+
+    def bash(command: str) -> subprocess.CompletedProcess[str]:
+        args = json.dumps([rules["filesystem"], str(folder.resolve()), command])
+        node = ["node", "--input-type=module", "-e", RUN % RUNTIME, args]
+        return subprocess.run(node, capture_output=True, text=True, timeout=300)
+
+    alone = bash(f"{still} 2>&1")  # the CLI's own lookup: a download, which is refused
+    assert alone.returncode != 0 and not (folder / "out.png").exists(), alone.stdout[-2000:]
+    assert "Downloading Chrome Headless Shell" in alone.stdout, alone.stdout[-2000:]
+    given = bash(f"{still} --browser-executable={shell} 2>&1")
+    assert given.returncode == 0, given.stdout[-3000:]
+    assert (folder / "out.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    assert not any(browsers.resolve().is_relative_to(p) for p in rules["filesystem"]["allowWrite"])

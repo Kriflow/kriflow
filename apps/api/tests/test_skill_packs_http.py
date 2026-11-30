@@ -191,6 +191,12 @@ def test_a_run_records_its_pack_and_a_retro_proposal_against_it_goes_upstream(
         agents = client.get(f"/api/runs/{run['id']}/agents").json()
         worker = next(a for a in agents if a["name"] == "worker-1")
         assert worker["skills"] == [f"{world}:hooks", f"{world}:pacing"]
+        # Issue 638: every agent of the stage is told where the pinned pack is, as a builder is
+        v1 = (tmp_path / "skill-packs/craft/v1").resolve()
+        where = f"The Skill Pack craft v1 is at {v1}: yours to read."
+        planner, _, judge = script.prompts[:3]
+        for prompt in (planner, str(script.sessions[1].system_prompt), judge):
+            assert where in prompt
 
         proposal = client.get(f"/api/runs/{run['id']}/proposal").json()
         assert proposal["pack"] == "craft@v1" and proposal["skill"]["name"] == "hooks"
@@ -278,6 +284,9 @@ def test_the_console_script_installs_pins_lists_and_unpins_with_a_token(
         entry = {"file": "requests.json", "fills": {"render": "sketch"}}
         table = said("requests", world["id"], "shorts", "requests.json", "render=sketch")
         assert table["requests"] == {"shorts": entry}
+        itself = {"file": "requests.json", "fills": {"render": "session"}}  # issue 638
+        table = said("requests", world["id"], "shorts", "requests.json", "render=session")
+        assert table["requests"] == {"shorts": itself}
         assert said("suggestions") == []
         with pytest.raises(SystemExit, match="409"):
             skill_packs.main(["uninstall", "shorts", "v1"])

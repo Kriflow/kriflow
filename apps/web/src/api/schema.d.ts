@@ -2483,7 +2483,8 @@ export interface paths {
         /**
          * Set Requests
          * @description Set the World's request table for a pack it pins. A Build Session's brief is told,
-         *     for each request whose connector is lent to its stage, which connector fills it. 422
+         *     for each request whose connector is lent to its stage, which connector fills it, and
+         *     for each one filled by `session`, that the session fills it itself. 422
          *     when the World does not pin the pack, the pinned version has no such list, or the list
          *     names no such request.
          */

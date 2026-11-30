@@ -6,8 +6,9 @@ Swarm agents have no shell. A build session does, inside its build folder only: 
 sandbox (Seatbelt on macOS, bubblewrap on Linux) runs every Bash command with no way out
 (`allowUnsandboxedCommands: false`, `failIfUnavailable`), writes limited to the build folder, the
 npm cache, the pnpm store and a uv cache of its own, reads of the data directory denied except
-those, the stage's own world (its read-only `assets/` included) and the Skill Packs that world
-pins (`packs`, read-only, scripts included), and network limited to the domains the package
+those, the stage's own world (its read-only `assets/` included), the Skill Packs that world
+pins (`packs`, read-only, scripts included) and the install of the package it renders with
+(`installs`, read-only, its programs runnable), and network limited to the domains the package
 declares (`permissions.network`). The PreToolUse hooks enforce the same path rules on the file
 tools, so a sandbox that is off or misconfigured still cannot write outside the folder or read the
 data directory's `.env`; for Bash they refuse an unsandboxed command and, as a tripwire, one that
@@ -21,7 +22,7 @@ import os
 import re
 import sys
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -151,7 +152,8 @@ def sandbox(
     """The session's SandboxSettings. `secrets` are the connector key names to unset, `domains`
     the only hosts its Bash may reach (the package's `permissions.network`), `store` the shared
     pnpm store (`pnpm_env`), `uv` the cache `uv run` writes a script's dependencies to
-    (`UV_CACHE_DIR`): the sessions' own, never the one package installs trust."""
+    (`UV_CACHE_DIR`): the sessions' own, never the one package installs trust. The installs a
+    session may read come from `lend`, which `Swarm.build` applies, so the two never drift."""
     build, world_folder, data_dir, cache = (
         p.resolve() for p in (build, world_folder, data_dir, cache)
     )
@@ -179,6 +181,14 @@ def sandbox(
     }
 
 
+def lend(settings: dict[str, Any], installs: Sequence[Path]) -> dict[str, Any]:
+    """`settings` (from `sandbox`) with `installs` readable too, never writable: package
+    installs the session may read and run programs from."""
+    fs = settings["filesystem"]
+    read = [*fs["allowRead"], *(str(p.resolve()) for p in installs)]
+    return {**settings, "filesystem": {**fs, "allowRead": list(dict.fromkeys(read))}}
+
+
 def _within(path: str, cwd: Path, *roots: Path) -> bool:
     """Resolved, so `..` and a symlink pointing out count as outside. No path is outside."""
     if not path:
@@ -189,14 +199,20 @@ def _within(path: str, cwd: Path, *roots: Path) -> bool:
 
 
 def refusal(
-    tool: str, input: dict[str, Any], build: Path, world_folder: Path, data_dir: Path
+    tool: str,
+    input: dict[str, Any],
+    build: Path,
+    world_folder: Path,
+    data_dir: Path,
+    installs: Sequence[Path] = (),
 ) -> str | None:
     """Why the build session may not make this call, by the path rules; None allows it.
+    `installs` are readable as the pinned Skill Packs are (`sandbox`).
     The Bash check is a tripwire on the command's text; the sandbox is the wall. It reads reads
     only, and only paths spelled in the command: a write into a readable folder, or a path a
     variable or a script puts together, is the sandbox's to deny."""
     build, world_folder, data_dir = build.resolve(), world_folder.resolve(), data_dir.resolve()
-    pinned = packs(world_folder, data_dir)
+    pinned = [*packs(world_folder, data_dir), *(p.resolve() for p in installs)]
     if tool in WRITES:
         if not _within(str(input.get(WRITES[tool]) or ""), build, build):
             return f"{tool} is limited to the build folder {build}."
@@ -207,8 +223,8 @@ def refusal(
         climbs = pattern.startswith(("/", "~")) or ".." in Path(pattern).parts
         if not _within(path, build, *roots) or climbs:
             return (
-                f"{tool} is limited to the build folder, this world's folder and the Skill"
-                " Packs it pins."
+                f"{tool} is limited to the build folder, this world's folder, the Skill Packs"
+                " it pins and the install it renders with."
             )
         if _ENV.search(path):
             return "A .env file is never readable here."
@@ -259,10 +275,12 @@ def prompt(
     inputs: Sequence[Path] = (),
     assets: Sequence[Path | str] = (),
     packs: Sequence[str] = (),
+    installs: Mapping[str, Path] | None = None,
 ) -> str:
     """The package's `task` for this stage, then what the core adds to every Build Session:
     the stage's other input files, the world's assets, the run's decisions, `packs` (lines
-    generated about the Skill Packs the world pins, given whole) and the operator's `brief`."""
+    generated about the Skill Packs the world pins, given whole), a line for each of the
+    `installs` it may read and run (package name to folder), and the operator's `brief`."""
     lines = [
         task,
         f"The stage's other inputs, also yours to read: {', '.join(map(str, inputs))}."
@@ -274,6 +292,11 @@ def prompt(
         else "",
         *decisions,
         *packs,
+        *(
+            f"The package {name} this build renders with is installed at {folder.resolve()}:"
+            " yours to read, its programs yours to run, never to write."
+            for name, folder in (installs or {}).items()
+        ),
         f"The operator's brief: {brief}" if brief else "",
     ]
     return "\n".join(line for line in lines if line)

@@ -56,6 +56,7 @@ def test_a_draft_reads_a_command_or_a_url(connectors: Connectors) -> None:
     [
         ({"name": "Fal Video"}, "lower_snake_case"),
         ({"name": "graph"}, "Agent Tool"),
+        ({"name": "session"}, "reserved"),
         ({"kind": "plugin"}, "kind is one of"),
         ({"server": "  "}, "MCP command or a URL"),
         ({"server": "uvx 'unclosed"}, "cannot read the command"),

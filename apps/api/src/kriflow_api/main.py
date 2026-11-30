@@ -784,9 +784,13 @@ def create_app(
             # it renders with (a preview, never the render) and every package `params.tools`
             # names, whole, as a swarm stage's.
             render, lent = session.get("connector", package.name), list(params.get("tools") or [])
-            for name in dict.fromkeys([render, *lent]):
-                if registry.find(run.world_id, name, recorded) is None:
+            enabled = {n: registry.find(run.world_id, n, recorded) for n in [render, *lent]}
+            for name, connector in enabled.items():
+                if connector is None:
                     raise ConnectorError(f"{package.name} needs {name}, not enabled for this world")
+            # The install it renders with is its to read and run, read-only.
+            renders = enabled[render]
+            installs = {render: Path(renders.folder)} if renders and renders.folder else {}
             named = [render] if session.get("tools") else []
             servers = registry.agent_servers(
                 run.world_id, [*named, *lent], recorded, (run.id, stage_id)
@@ -818,6 +822,7 @@ def create_app(
                     sandbox=build.sandbox(
                         project, folder, root, cache, secrets, domains, store, uv_cache
                     ),
+                    installs=installs,
                     servers=servers,
                     tools=tools,
                     env={
@@ -1020,6 +1025,10 @@ def create_app(
 
         cast = [CastEntry(m.name, m.role, m.prompt, m.tools, model(m.role)) for m in members]  # type: ignore[arg-type]
         config = {**stage.config, "packages": pins(run)}  # the agents' connector versions
+        # generated, as a Build Session's: where the pinned Skill Packs are, and which of the
+        # stage's connectors fills which of their requests; these agents have no shell
+        lent = [str(t) for t in stage.config.get("tools") or []]
+        config["packs"] = learning_svc.brief_lines(run.world_id, lent, shell=False)
         promised = "".join(str(config.get("output_type") or "").split())
         schema = registry.type_schema(
             run.world_id, promised.removeprefix("list[").removesuffix("]"), config["packages"]

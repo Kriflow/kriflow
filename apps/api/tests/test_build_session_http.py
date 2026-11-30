@@ -135,7 +135,15 @@ def test_a_build_session_gets_its_packages_tool_servers_confined_to_the_stage(
     the tools its Manifest lends (`[build_session].tools`, never the render), and each package
     `params.tools` names, whole; each server reads the run and writes only the stage."""
     client = running
-    script.scripts = [[Say("Done.")]]
+    install = (tmp_path / "packages/sketch/1.0.0").resolve()  # the one it renders with
+    script.scripts = [
+        [
+            Call("Read", {"file_path": str(install / "swarmify-connector.toml")}),
+            Call("Bash", {"command": f"ls {install}"}),
+            Call("Read", {"file_path": str(tmp_path / "packages/draft")}),
+            Say("Done."),
+        ]
+    ]
     w = client.post("/api/worlds", json={"name": "Pages"}).json()["id"]
     assert client.post(f"/api/worlds/{w}/connectors", json=DRAFT).status_code == 201
     assert client.put(f"/api/worlds/{w}/packages/sketch", json={"version": "1.0.0"}).is_success
@@ -151,6 +159,14 @@ def test_a_build_session_gets_its_packages_tool_servers_confined_to_the_stage(
     assert {"mcp__sketch__preview", "mcp__draft__*"} <= set(options.allowed_tools)
     assert "mcp__sketch__*" not in options.allowed_tools and "mcp__sketch__finish" not in str(
         options.allowed_tools
+    )
+    # Issue 638: the install it renders with is readable, read-only, and named in its prompt
+    files_: Any = dict(options.sandbox or {})["filesystem"]
+    assert str(install) in files_["allowRead"] and str(install) not in files_["allowWrite"]
+    assert [o.is_error for o in script.outcomes] == [False, False, True]
+    assert (
+        f"The package sketch this build renders with is installed at {install}:"
+        in (script.prompts[0])
     )
     runs = (tmp_path / "worlds" / w / "runs" / run["id"]).resolve()
     stage = runs / run["stages"][2]["id"]
@@ -459,16 +475,18 @@ def test_the_brief_says_where_the_pinned_pack_is_and_which_lent_connector_fills_
     repo = pack_repo(tmp_path / "src" / "craft")
     assert client.post("/api/skill-packs", json={"source": str(repo), "tag": "v1"}).is_success
     prompts = []
-    for pinned, flow in [
-        (False, FLOW),
-        (True, FLOW),  # nothing lent: the path alone
-        (True, FLOW.replace("brief: Big letters.}", "brief: Big letters., tools: [draft]}")),
+    lent = FLOW.replace("brief: Big letters.}", "brief: Big letters., tools: [draft]}")
+    for pinned, flow, fill in [
+        (False, FLOW, "draft"),
+        (True, FLOW, "draft"),  # nothing lent: the path alone
+        (True, lent, "draft"),
+        (True, FLOW, "session"),  # issue 638: the session fills it itself, nothing lent
     ]:
         w = client.post("/api/worlds", json={"name": "Pages"}).json()["id"]
         if pinned:
             pin = client.put(f"/api/skill-packs/craft/pins/{w}", json={"version": "v1"})
             assert pin.is_success
-            table = {"file": "requests.json", "fills": {"render": "draft"}}
+            table = {"file": "requests.json", "fills": {"render": fill}}
             assert client.put(f"/api/skill-packs/craft/requests/{w}", json=table).is_success
         script.scripts = [[Say("Done.")]]
         assert client.post(f"/api/worlds/{w}/connectors", json=DRAFT).status_code == 201
@@ -479,7 +497,7 @@ def test_the_brief_says_where_the_pinned_pack_is_and_which_lent_connector_fills_
         until(lambda at=at: client.get(at).json()["status"] in ("done", "failed"))
         assert client.get(at).json()["status"] == "done"
         prompts.append(script.prompts[-1])
-    none, path_only, filled = prompts
+    none, path_only, filled, itself = prompts
     where = (
         f"The Skill Pack craft v1 is at {(tmp_path / 'skill-packs/craft/v1').resolve()}:"
         " yours to read, its scripts yours to run."
@@ -487,4 +505,6 @@ def test_the_brief_says_where_the_pinned_pack_is_and_which_lent_connector_fills_
     fills = "Its request render is filled by the connector draft."
     assert "Skill Pack" not in none and "is filled by" not in none
     assert where in path_only and "is filled by" not in path_only
-    assert f"{where}\n{fills}\nThe operator's brief: Big letters." in filled
+    assert f"{where}\n{fills}\nThe package sketch this build renders with" in filled
+    by_itself = "Its request render is filled by this session itself, with the pack's own skills."
+    assert f"{where}\n{by_itself}\nThe package sketch this build renders with" in itself
