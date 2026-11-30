@@ -166,6 +166,8 @@ def test_the_builder_writes_the_build_and_the_render_makes_the_video(
     assert options.env["pnpm_config_store_dir"].endswith("/data/pnpm-store")
     filesystem: Any = (options.sandbox or {}).get("filesystem") or {}
     assert store in filesystem["allowWrite"]
+    assert options.env["UV_CACHE_DIR"] in filesystem["allowWrite"]  # a script's dependencies
+    assert options.env["UV_CACHE_DIR"].endswith("/data/sandbox/cache/uv-builds")
     assert [o.is_error for o in script.outcomes] == [False, False, True]
     assert (tmp_path / "data/.env").read_text() == "EXAMPLE_KEY=k3y\n"
     assert "Loud." in script.prompts[0]

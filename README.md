@@ -968,6 +968,12 @@ The session's sandbox:
   them and the model's own credentials for every command. The world's skills are not loaded
   (Claude Code refuses writes inside a plugin's folder, and the build folder is in the world's).
 - `npm install` reuses one cache, `<data dir>/npm-cache`, so a run does not download everything.
+- The session's shell has what the image has: `node` with `npm`, `npx` and `pnpm`, `python3` and
+  `uv`, `git`, `rg`, and `ffmpeg` with `ffprobe` (Debian's build: libx264, aac and the usual
+  filters). A script's Python dependencies come with `uv run --with <name> script.py`, or from
+  the script's own inline `# /// script` list, into a uv cache the sessions keep to themselves
+  (`<data dir>/sandbox/cache/uv-builds`); as with npm, the package index is reachable only when
+  the package's `permissions.network` names it (`pypi.org`, `files.pythonhosted.org`).
 - In Docker the session's Claude CLI runs in the `sandbox` service (`KRIFLOW_SANDBOX_CLI`, see
   Deployment), where its sandbox can start; the api container cannot start one.
 
@@ -1771,7 +1777,7 @@ step fetches its own dependencies, a headless browser included, into `/data/pack
 them are the shared libraries and fonts such a browser needs, `libsm6` (with `libice6`), the only
 libraries a package's unpacked Blender linux build links against that the image would otherwise
 lack, so it runs without root in the connector sandbox and a Build Session, bubblewrap, socat and ripgrep for
-the connector sandbox and Build Sessions, the sandbox's launcher, and the Claude Code CLI the
+the connector sandbox and Build Sessions, ffmpeg for a Build Session's shell, the sandbox's launcher, and the Claude Code CLI the
 Agent SDK bundles, linked to `/usr/local/bin/claude` for graphify.
 
 1. On any machine where you can open a browser and are logged in to Claude Code, run

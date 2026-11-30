@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -143,3 +144,63 @@ def test_two_builds_install_with_pnpm_from_one_shared_store(tmp_path: Path) -> N
     a, b = (f.stat() for f in files)
     assert (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
     assert files[0].resolve().is_relative_to(store.resolve())
+
+
+@pytest.mark.skipif(
+    not (SANDBOX and shutil.which("node") and shutil.which("uv")), reason="no sandbox or uv"
+)
+def test_a_script_runs_with_its_dependencies_from_the_sessions_uv_cache(tmp_path: Path) -> None:
+    """`uv run --with <a dependency>` in the session's sandbox: uv writes the dependency and the
+    script's environment to the session's own cache, the one folder it is given for that."""
+    data = tmp_path / "data"
+    world = data / "worlds/w"
+    folder, cache = world / "runs/r/video/build", data / "sandbox/cache/uv-builds"
+    folder.mkdir(parents=True)
+    cache.mkdir(parents=True)
+    (data / "npm-cache").mkdir()
+    wheel = tmp_path / "dep-1.0.0-py3-none-any.whl"  # a local wheel: no network
+    with zipfile.ZipFile(wheel, "w") as made:
+        made.writestr("dep.py", "ANSWER = 42\n")
+        made.writestr(
+            "dep-1.0.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: dep\nVersion: 1.0.0\n"
+        )
+        made.writestr(
+            "dep-1.0.0.dist-info/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        made.writestr("dep-1.0.0.dist-info/RECORD", "")
+    (folder / "script.py").write_text("import dep\nprint(dep.ANSWER)\n")
+    rules = build.sandbox(folder, world, data, data / "npm-cache", [], uv=cache)["filesystem"]
+    rules["allowRead"].append(str(wheel.resolve()))
+    command = f"UV_CACHE_DIR={cache} uv run --offline --no-project --with {wheel} script.py 2>&1"
+    args = json.dumps([rules, str(folder.resolve()), command])
+    node = ["node", "--input-type=module", "-e", RUN % RUNTIME, args]
+    done = subprocess.run(node, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and done.stdout.endswith("42\n"), done.stdout + done.stderr
+    assert any(cache.iterdir())
+
+
+@pytest.mark.skipif(
+    not (SANDBOX and shutil.which("node") and shutil.which("ffmpeg")), reason="no sandbox or ffmpeg"
+)
+def test_the_build_sessions_bash_cuts_and_measures_video_with_ffmpeg(tmp_path: Path) -> None:
+    """The image's ffmpeg and ffprobe at work in the session's sandbox: an H.264 and AAC file
+    written to the build folder through overlay, loudnorm and alimiter, then read with ebur128."""
+    data = tmp_path / "data"
+    world = data / "worlds/w"
+    folder = world / "runs/r/video/build"
+    folder.mkdir(parents=True)
+    (data / "npm-cache").mkdir()
+    rules = build.sandbox(folder, world, data, data / "npm-cache", [])["filesystem"]
+    graph = "[0:v]split[a][b];[a][b]overlay[v];[1:a]loudnorm,alimiter[s]"
+    command = (
+        "ffmpeg -v error -f lavfi -i testsrc=d=1:s=64x64:r=10 -f lavfi -i sine=d=1"
+        f" -filter_complex '{graph}' -map '[v]' -map '[s]' -c:v libx264 -c:a aac out.mp4 2>&1"
+        " && ffprobe -v error -show_entries stream=codec_name -of csv=p=0 out.mp4"
+        " && ffmpeg -v error -i out.mp4 -af ebur128 -f null - 2>&1"
+    )
+    args = json.dumps([rules, str(folder.resolve()), command])
+    node = ["node", "--input-type=module", "-e", RUN % RUNTIME, args]
+    done = subprocess.run(node, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert sorted(done.stdout.split()) == ["aac", "h264"], done.stdout
