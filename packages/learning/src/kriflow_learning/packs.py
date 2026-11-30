@@ -3,8 +3,10 @@
 
 An install is a git repo's tree at a tag, whole and unchanged, so a skill's relative references
 to its own files and to the pack's shared files keep working. Kriflow reads two things in the
-tree and no more: where its skills are, every `skills/<name>/SKILL.md` at any depth, and the ids
-in the one list of requests a World's table names (`requests`). All else in it is opaque.
+tree and no more: where its skills are, `<plugin>/skills/<name>/SKILL.md` for each plugin its
+`.claude-plugin/marketplace.json` names (`skills/<name>/SKILL.md` at its root when it has none),
+and the ids in the one list of requests a World's table names (`requests`). All else in it is
+opaque.
 Versions sit side by side; an installed version is never written again, and the commit its tag
 pointed at is kept beside it, in `<pack>/.<version>.json`, never in the tree.
 """
@@ -24,6 +26,7 @@ import yaml
 
 PACKS = "skill-packs"
 SKILL_FILE = "SKILL.md"
+MARKETPLACE = ".claude-plugin/marketplace.json"
 PACK_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 """A tag as a folder name: never an option, never a path."""
@@ -123,14 +126,38 @@ def _submodules(env: dict[str, str], repo: Path) -> None:
             _submodules(env, repo / value)
 
 
+def plugin_folders(tree: Path) -> list[Path]:
+    """Where a pack's skills folders are, as Claude Code's plugin loader reads them: the folder
+    of each plugin the pack's `.claude-plugin/marketplace.json` names by a relative `source`
+    inside the tree, or the tree itself when the pack has no such manifest. Raises PackError for
+    a manifest that does not parse."""
+    manifest = tree / MARKETPLACE
+    if not manifest.is_file():
+        return [tree]
+    try:
+        plugins = json.loads(manifest.read_text()).get("plugins") or []
+    except (OSError, ValueError, AttributeError) as exc:
+        raise PackError(f"{MARKETPLACE} does not parse: {exc}") from exc
+    root, found = tree.resolve(), []
+    for plugin in plugins if isinstance(plugins, list) else ():
+        source = plugin.get("source") if isinstance(plugin, dict) else None
+        if isinstance(source, str) and source.startswith("./"):  # another kind is not in the tree
+            folder = (tree / source).resolve()
+            if folder.is_relative_to(root) and folder.is_dir():
+                found.append(folder)
+    return found
+
+
 def find_skills(tree: Path) -> dict[str, list[Path]]:
-    """Every skill folder in a pack's tree by name: the parents of `skills/<name>/SKILL.md`."""
-    # ponytail: walks the whole tree on each call; write an index beside the install if a pack
-    # ever grows past a few thousand files.
+    """Every skill of a pack by name, exactly as the plugin loader would list them: the parents
+    of `skills/<name>/SKILL.md` in each plugin folder (`plugin_folders`), one level, no hidden
+    name. A vendored repo's skills, a hidden folder's or a folder no plugin is are not the
+    pack's: they stay in the install as files its skills may cite."""
     found: dict[str, list[Path]] = {}
-    for path in sorted(tree.rglob(f"skills/*/{SKILL_FILE}")):
-        if path.is_file():
-            found.setdefault(path.parent.name, []).append(path.parent)
+    for folder in plugin_folders(tree):
+        for path in sorted(folder.glob(f"skills/*/{SKILL_FILE}")):
+            if path.is_file() and not path.parent.name.startswith("."):
+                found.setdefault(path.parent.name, []).append(path.parent)
     return found
 
 
