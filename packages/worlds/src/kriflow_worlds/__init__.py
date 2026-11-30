@@ -84,7 +84,7 @@ def _now() -> str:
 
 def _is_requests(entry: tuple[Any, Any]) -> bool:
     """One pack's entry of a world's request table: where the pack's list of requests is, and
-    which connector fills which request id."""
+    which connector (or `session`, the session itself) fills which request id."""
     pack, table = entry
     if not (isinstance(pack, str) and PIN.fullmatch(pack) and isinstance(table, dict)):
         return False
@@ -128,7 +128,7 @@ def check_settings(changes: dict[str, Any]) -> None:
             if not (isinstance(value, dict) and all(map(_is_requests, value.items()))):
                 raise ValueError(
                     "the request table is pack names to {file, fills}, fills being request ids"
-                    " to connector names"
+                    " to connector names or session"
                 )
         elif key in MODELS:
             if value is not None and not (isinstance(value, str) and MODEL_ID.fullmatch(value)):

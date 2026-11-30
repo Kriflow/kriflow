@@ -459,16 +459,18 @@ def test_the_brief_says_where_the_pinned_pack_is_and_which_lent_connector_fills_
     repo = pack_repo(tmp_path / "src" / "craft")
     assert client.post("/api/skill-packs", json={"source": str(repo), "tag": "v1"}).is_success
     prompts = []
-    for pinned, flow in [
-        (False, FLOW),
-        (True, FLOW),  # nothing lent: the path alone
-        (True, FLOW.replace("brief: Big letters.}", "brief: Big letters., tools: [draft]}")),
+    lent = FLOW.replace("brief: Big letters.}", "brief: Big letters., tools: [draft]}")
+    for pinned, flow, fill in [
+        (False, FLOW, "draft"),
+        (True, FLOW, "draft"),  # nothing lent: the path alone
+        (True, lent, "draft"),
+        (True, FLOW, "session"),  # issue 638: the session fills it itself, nothing lent
     ]:
         w = client.post("/api/worlds", json={"name": "Pages"}).json()["id"]
         if pinned:
             pin = client.put(f"/api/skill-packs/craft/pins/{w}", json={"version": "v1"})
             assert pin.is_success
-            table = {"file": "requests.json", "fills": {"render": "draft"}}
+            table = {"file": "requests.json", "fills": {"render": fill}}
             assert client.put(f"/api/skill-packs/craft/requests/{w}", json=table).is_success
         script.scripts = [[Say("Done.")]]
         assert client.post(f"/api/worlds/{w}/connectors", json=DRAFT).status_code == 201
@@ -479,7 +481,7 @@ def test_the_brief_says_where_the_pinned_pack_is_and_which_lent_connector_fills_
         until(lambda at=at: client.get(at).json()["status"] in ("done", "failed"))
         assert client.get(at).json()["status"] == "done"
         prompts.append(script.prompts[-1])
-    none, path_only, filled = prompts
+    none, path_only, filled, itself = prompts
     where = (
         f"The Skill Pack craft v1 is at {(tmp_path / 'skill-packs/craft/v1').resolve()}:"
         " yours to read, its scripts yours to run."
@@ -488,3 +490,5 @@ def test_the_brief_says_where_the_pinned_pack_is_and_which_lent_connector_fills_
     assert "Skill Pack" not in none and "is filled by" not in none
     assert where in path_only and "is filled by" not in path_only
     assert f"{where}\n{fills}\nThe operator's brief: Big letters." in filled
+    by_itself = "Its request render is filled by this session itself, with the pack's own skills."
+    assert f"{where}\n{by_itself}\nThe operator's brief: Big letters." in itself

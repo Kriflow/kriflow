@@ -736,6 +736,22 @@ def test_what_the_world_already_made_is_in_every_prompt_of_an_idea_stage(
     assert "repeats one of them" in judge and "Never offer a Rejected idea" in judge
 
 
+def test_the_lines_about_the_worlds_skill_packs_are_in_every_prompt_of_the_stage(
+    board: SqliteStorage, tmp_path: Path
+) -> None:
+    """Issue 638: the composition root hands a swarm stage the lines Learning generates about
+    the Skill Packs the world pins (`packs`); the planner, the workers and the judge each get
+    them as given, so every agent knows where the pack is. The swarm knows nothing of packs."""
+    plan = Answer({"tasks": [{"title": "Break it down"}]})
+    script = Script([GRAPH, plan], [GRAPH, CLAIM, FINISH], PASS)
+    lines = ["The Skill Pack craft v1 is at /data/skill-packs/craft/v1: yours to read."]
+    _run(_swarm(board, tmp_path, script), tmp_path, {**STAGE, "packs": lines})
+
+    planner, _, judge = script.prompts
+    for prompt in (planner, str(script.sessions[1].system_prompt), judge):
+        assert lines[0] in prompt
+
+
 DOLLAR = {"input_tokens": 250_000}
 """One model step's usage that the adapter prices at $1.00."""
 

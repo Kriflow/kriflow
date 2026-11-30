@@ -48,7 +48,8 @@ class RequestTable(BaseModel):
     as a path in the install, with `#<key>` after it when the list is the document's top-level
     `<key>` and not its `requests`."""
     fills: dict[str, str] = Field(default_factory=dict, max_length=200)
-    """Request id to the name of the connector that fills it in this World, replaced whole."""
+    """Request id to the name of the connector that fills it in this World, or `session` when
+    the session fills it itself with the pack's own skills, replaced whole."""
 
 
 @dataclass(frozen=True)
@@ -162,7 +163,8 @@ def router(learning: Learning, worlds: Worlds) -> APIRouter:
     @api.put("/{pack}/requests/{world_id}", responses={404: {}, 422: {}})
     def set_requests(pack: str, world_id: str, body: RequestTable) -> WorldPins:
         """Set the World's request table for a pack it pins. A Build Session's brief is told,
-        for each request whose connector is lent to its stage, which connector fills it. 422
+        for each request whose connector is lent to its stage, which connector fills it, and
+        for each one filled by `session`, that the session fills it itself. 422
         when the World does not pin the pack, the pinned version has no such list, or the list
         names no such request."""
         world_or_404(world_id)
@@ -220,7 +222,12 @@ def main(argv: list[str] | None = None) -> None:
         help="the pack's list of requests, a path in the install; path#key when the list is"
         " under that top-level key",
     )
-    table.add_argument("fills", nargs="*", metavar="request=connector")
+    table.add_argument(
+        "fills",
+        nargs="*",
+        metavar="request=connector",
+        help="the connector that fills the request, or session: the session fills it itself",
+    )
     for name in ("pin", "unpin"):
         action = actions.add_parser(name)
         action.add_argument("world", help="the World's id (see list)")
@@ -239,7 +246,7 @@ def main(argv: list[str] | None = None) -> None:
         path = f"{PATH}/suggestions"
     elif args.action == "requests":
         if bad := [f for f in args.fills if "=" not in f]:
-            parser.error(f"not <request>=<connector>: {' '.join(bad)}")
+            parser.error(f"not <request>=<connector or session>: {' '.join(bad)}")
         fills = dict(f.split("=", 1) for f in args.fills)
         method, path = "PUT", f"{PATH}/{args.pack}/requests/{args.world}"
         body = {"file": args.file, "fills": fills}

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from test_learning import SHARED, WORLD, FakeAsk, run_event, sent_back, write_shared
 
-from kriflow_learning import Learning, PackError, PackSkill, SkillPacks
+from kriflow_learning import SESSION, Learning, PackError, PackSkill, SkillPacks
 from kriflow_learning.fake import (
     CUTS,
     HOOKS,
@@ -661,6 +661,32 @@ def test_brief_lines_state_where_the_pack_is_and_which_lent_connector_fills_whic
     ]
     learning.unpin_pack(WORLD, "craft")
     assert learning.brief_lines(WORLD, ["sketch"]) == [] and learning.requests(WORLD) == {}
+
+
+def test_a_request_the_session_fills_itself_and_the_line_an_agent_with_no_shell_gets(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    """Issue 638: a fill may name the session itself (`session`), filled by the pack's own skills
+    in the session's shell, whatever is lent; a connector's name keeps working beside it. An
+    agent with no shell (swarm, planner, judge) gets the same path line, without the scripts."""
+    learning.packs.install(str(repo), "v2")
+    put(repo, {"requests.json": '["render", "captions"]'})
+    release(repo, "v3")
+    learning.packs.install(str(repo), "v3")
+    learning.pin_pack(WORLD, "craft", "v3")
+    learning.set_requests(WORLD, "craft", "requests.json", {"captions": SESSION, "render": "r"})
+    v3 = (tmp_path / "skill-packs/craft/v3").resolve()
+    where = f"The Skill Pack craft v3 is at {v3}: yours to read"
+    itself = "Its request captions is filled by this session itself, with the pack's own skills."
+    assert learning.brief_lines(WORLD, []) == [f"{where}, its scripts yours to run.", itself]
+    assert learning.brief_lines(WORLD, ["r"])[1:] == [
+        itself,
+        "Its request render is filled by the connector r.",
+    ]
+    assert learning.brief_lines(WORLD, ["r"], shell=False) == [
+        f"{where}.",
+        "Its request render is filled by the connector r.",
+    ]  # no shell: nothing it could fill itself
 
 
 def test_only_the_list_of_requests_is_read_for_request_ids() -> None:

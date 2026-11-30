@@ -320,6 +320,13 @@ def _prior(prior: list[str]) -> str:
     return f"Artifacts of earlier stages: {', '.join(prior)}.{item}"
 
 
+def _packs(config: dict[str, Any]) -> list[str]:
+    """The lines the composition root generated about the Skill Packs the world pins (`packs`:
+    where each is, which requests are filled how), given to every agent of the stage as they
+    are. The swarm reads nothing else of a pack."""
+    return [str(line) for line in config.get("packs") or []]
+
+
 def _made(config: dict[str, Any]) -> str:
     """What the world already made, when the composition root hands it in as `made` (one line
     each, Memory's `made`): an idea stage must not pitch any of it again."""
@@ -813,6 +820,7 @@ class Swarm:
                 output,
                 _made(at.config) + (REPEATS if at.config.get("made") else ""),
                 f"Artifacts of the run: {', '.join(prior)}." if prior else "",
+                *_packs(at.config),
                 *(f"A reviewer sent the stage back with this note: {n}" for n in at.notes),
                 "# Whiteboard",
                 *[
@@ -1247,7 +1255,9 @@ class Swarm:
         pins = self.files.pinned(at.world_id)
         paths = ", ".join(str(at.world_folder / p) for p in pins)
         read = f"Pinned references, required reading before you start (Read each): {paths}."
-        return "\n".join(([read] if pins else []) + _decisions(at.world_folder, at.run_id))
+        return "\n".join(
+            ([read] if pins else []) + _decisions(at.world_folder, at.run_id) + _packs(at.config)
+        )
 
     def _system_prompt(self, at: "_At", entry: CastEntry) -> str:
         prior = self.files.artifacts(at.world_id, at.run_id)

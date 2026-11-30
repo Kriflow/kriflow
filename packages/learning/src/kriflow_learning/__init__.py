@@ -32,7 +32,7 @@ from kriflow_learning.model import (
     SkillVersion,
     WorkflowSuggestion,
 )
-from kriflow_learning.packs import VERSION, PackError, SkillPack, SkillPacks
+from kriflow_learning.packs import SESSION, VERSION, PackError, SkillPack, SkillPacks
 from kriflow_learning.ports import Ask, MemoryPins, Pins, Requests, Storage
 from kriflow_learning.retro import (
     RECURRENCE,
@@ -58,6 +58,7 @@ __all__ = [
     "MIGRATIONS",
     "RECURRENCE",
     "RETRO_SCHEMA",
+    "SESSION",
     "SKILL_NAME",
     "Ask",
     "Evidence",
@@ -171,9 +172,9 @@ class Learning:
         """Set the world's request table for a pack it pins: `file`, the pack's machine-readable
         list of the requests its skills make (JSON or YAML, a path in the install, with `#<key>`
         after it when the list is under that top-level key and not `requests`), and `fills`,
-        request id to connector name, replaced whole. Raises ValueError, changing nothing, when
-        the world does not pin the pack, the pinned version has no such list, or the list names
-        no such request."""
+        request id to connector name or SESSION (the session fills it itself), replaced whole.
+        Raises ValueError, changing nothing, when the world does not pin the pack, the pinned
+        version has no such list, or the list names no such request."""
         version = self.pins.get(world_id).get(pack)
         if version is None:
             raise ValueError(f"the world does not pin {pack}")
@@ -195,28 +196,35 @@ class Learning:
         table = {**self.pins.requests(world_id), pack: {"file": file, "fills": dict(fills)}}
         self.pins.set_requests(world_id, table)
 
-    def brief_lines(self, world_id: str, lent: Collection[str]) -> list[str]:
-        """What a Build Session's brief says of the world's pinned Skill Packs, generated: where
-        each one is, and for each request in the world's table that the pinned version's list
-        names and whose connector is among `lent` (the connectors lent to the stage), which
-        connector fills it. Facts only. A world with no pin gets none."""
+    def brief_lines(self, world_id: str, lent: Collection[str], shell: bool = True) -> list[str]:
+        """What a session's prompt says of the world's pinned Skill Packs, generated: where each
+        one is, and for each request in the world's table that the pinned version's list names,
+        how it is filled: by the connector, when it is among `lent` (the connectors lent to the
+        stage), or by the session itself (SESSION) when it has a `shell`. A session with no
+        `shell` (swarm, planner, judge) is not told the scripts are its to run. Facts only. A
+        world with no pin gets none."""
         lines = []
         table = self.pins.requests(world_id)
         for pack, version in sorted(self.pins.get(world_id).items()):
             folder = self.packs.folder(pack, version)
             if not folder.is_dir():
                 continue
+            run = ", its scripts yours to run" if shell else ""
             lines.append(
-                f"The Skill Pack {pack} {version} is at {folder.resolve()}: yours to read,"
-                " its scripts yours to run."
+                f"The Skill Pack {pack} {version} is at {folder.resolve()}: yours to read{run}."
             )
             entry = table.get(pack, {})
             known = self.packs.requests(pack, version, entry.get("file", "")) or []
-            lines += [
-                f"Its request {request} is filled by the connector {connector}."
-                for request, connector in sorted(entry.get("fills", {}).items())
-                if request in known and connector in lent
-            ]
+            for request, fill in sorted(entry.get("fills", {}).items()):
+                if request not in known:
+                    continue
+                if fill == SESSION and shell:
+                    lines.append(
+                        f"Its request {request} is filled by this session itself, with the"
+                        " pack's own skills."
+                    )
+                elif fill != SESSION and fill in lent:
+                    lines.append(f"Its request {request} is filled by the connector {fill}.")
         return lines
 
     # Skills

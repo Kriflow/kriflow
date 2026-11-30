@@ -1020,6 +1020,10 @@ def create_app(
 
         cast = [CastEntry(m.name, m.role, m.prompt, m.tools, model(m.role)) for m in members]  # type: ignore[arg-type]
         config = {**stage.config, "packages": pins(run)}  # the agents' connector versions
+        # generated, as a Build Session's: where the pinned Skill Packs are, and which of the
+        # stage's connectors fills which of their requests; these agents have no shell
+        lent = [str(t) for t in stage.config.get("tools") or []]
+        config["packs"] = learning_svc.brief_lines(run.world_id, lent, shell=False)
         promised = "".join(str(config.get("output_type") or "").split())
         schema = registry.type_schema(
             run.world_id, promised.removeprefix("list[").removesuffix("]"), config["packages"]

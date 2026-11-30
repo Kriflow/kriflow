@@ -31,6 +31,9 @@ PACK_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 """A tag as a folder name: never an option, never a path."""
 GIT_SECONDS = 300
+SESSION = "session"
+"""A request table's fill that names no connector: the session fills the request itself, with
+the pack's own skills in its own shell."""
 
 
 class PackError(ValueError):
