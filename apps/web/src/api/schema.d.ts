@@ -6040,7 +6040,8 @@ export interface components {
         /**
          * WorldPins
          * @description Which version of each Skill Pack a World is on, the World's own skills those packs set
-         *     aside (kept on disk, not loaded, back on unpin), and its request table: for each pack,
+         *     aside (kept on disk, not loaded, back on unpin; a `<name>.<n>` among them is a second copy
+         *     someone made by hand, kept and never restored), and its request table: for each pack,
          *     where its list of requests is and which connector fills which here.
          */
         WorldPins: {
