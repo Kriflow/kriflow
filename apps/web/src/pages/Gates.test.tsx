@@ -423,6 +423,18 @@ test("a skill gate shows the proposal with its evidence and posts the edited ski
   await expect.element(screen.getByTestId("no-gates")).toBeVisible();
 });
 
+test("a proposal against a Skill Pack's skill says it is an upstream suggestion that writes nothing here", async () => {
+  fakeFetch({
+    "GET /api/worlds": () => Response.json([video]),
+    "GET /api/gates": () => Response.json([gate("skill", { run_id: "run_4", stage_id: "s4", stage_name: "retro", earlier_stages: ["research", "review"] })]),
+    "GET /api/runs/run_4/proposal": () => Response.json({ ...proposal, workflow: null, pack: "craft@v1" }),
+  });
+  const { screen } = await mountAt("/gates");
+  const card = screen.getByTestId("gate-run_4");
+  await expect.element(card.getByTestId("skill-change")).toMatchTextContent(/Upstream suggestion for the Skill Pack craft@v1: New skill hooks/);
+  await expect.element(card.getByTestId("upstream")).toMatchTextContent(/approving writes nothing to this world.*pack's own repo/);
+});
+
 test("rejecting a skill proposal asks for the reason and records it", async () => {
   const bodies: unknown[] = [];
   fakeFetch({

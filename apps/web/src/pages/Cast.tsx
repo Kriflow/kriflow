@@ -52,8 +52,9 @@ export function Cast() {
   const [showArchived, setShowArchived] = useState(false);
   const models = useModels();
   const phone = usePhone();
-  const live = (skills ?? []).filter((sk) => !sk.archived_at);
-  const archived = (skills ?? []).filter((sk) => sk.archived_at);
+  // Not loaded: archived, or the world's own a pinned Skill Pack's skill of that name set aside.
+  const live = (skills ?? []).filter((sk) => !sk.archived_at && !sk.set_aside_by);
+  const archived = (skills ?? []).filter((sk) => sk.archived_at || sk.set_aside_by);
   const shown = showArchived ? (skills ?? []) : live;
 
   useEffect(() => {
@@ -411,13 +412,17 @@ export function Cast() {
         {shown.length > 0 && (
           <ul className="skill-list" data-testid="skills">
             {shown.map((sk) => (
-              <li key={sk.name} data-testid={`skill-${sk.name}`}>
+              <li key={`${sk.name} ${sk.set_aside_by ?? ""}`} data-testid={sk.set_aside_by ? `skill-set-aside-${sk.name}` : `skill-${sk.name}`}>
                 <span className="row">
                   <b>{sk.name}</b>
-                  <span className="chip">{sk.archived_at ? "archived" : sk.source === "shared" ? "shared" : "this world"}</span>
+                  <span className="chip">
+                    {sk.archived_at ? "archived" : sk.set_aside_by ? "set aside" : sk.source === "pack" ? "skill pack" : sk.source === "shared" ? "shared" : "this world"}
+                  </span>
                 </span>
                 <span>{sk.description || "No description."}</span>
                 <span className="faint">
+                  {sk.source === "pack" && `From the Skill Pack ${sk.pack}. To change it, change the pack's own repo and pin its next release.`}
+                  {sk.set_aside_by && `Set aside by the Skill Pack ${sk.set_aside_by}, which has a skill of this name. Kept, not loaded, and back when the pack is unpinned. `}
                   {sk.source === "shared" && "From the shared skills folder; every world reads it."}
                   {sk.source === "world" && sk.version === null && "Hand-written in the world folder."}
                   {sk.source === "world" && sk.version !== null && (
@@ -438,7 +443,7 @@ export function Cast() {
                   )}
                 </span>
                 <span className="skill-actions">
-                  {sk.source === "world" && sk.version !== null && !sk.archived_at && (
+                  {sk.source === "world" && sk.version !== null && !sk.archived_at && !sk.set_aside_by && (
                     <button
                       type="button"
                       onClick={() => (skillHistory?.name === sk.name ? setSkillHistory(null) : void showSkillHistory(sk.name))}
@@ -447,9 +452,11 @@ export function Cast() {
                       {skillHistory?.name === sk.name ? "Hide history" : "History"}
                     </button>
                   )}
-                  <button type="button" disabled={busy} onClick={() => void archiveSkill(sk, !sk.archived_at)} aria-label={`${sk.archived_at ? "Restore" : "Archive"} skill ${sk.name}`}>
-                    {sk.archived_at ? "Restore" : "Archive"}
-                  </button>
+                  {!sk.set_aside_by && (
+                    <button type="button" disabled={busy} onClick={() => void archiveSkill(sk, !sk.archived_at)} aria-label={`${sk.archived_at ? "Restore" : "Archive"} skill ${sk.name}`}>
+                      {sk.archived_at ? "Restore" : "Archive"}
+                    </button>
+                  )}
                 </span>
                 {skillHistory?.name === sk.name && sk.version !== null && (
                   <ol className="versions" data-testid="skill-history">

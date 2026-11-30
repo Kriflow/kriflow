@@ -927,6 +927,42 @@ def test_a_shared_skills_files_are_readable_and_a_link_elsewhere_is_not(
     assert _tools(board)[0] == "Read"
 
 
+def test_a_pinned_skill_packs_files_are_readable_and_another_version_is_not(
+    board: SqliteStorage, tmp_path: Path
+) -> None:
+    """A pack skill is a link into the pinned install: its reference files and the pack's
+    shared files are readable, by the link or by the install's own path; a version the world
+    does not pin is not."""
+    _seed(board)
+    data = tmp_path / "data"
+    world = data / "worlds" / W
+    for version in ("v1", "v2"):
+        ref = data / "skill-packs/craft" / version / "shorts/skills/hooks/references/rules.md"
+        ref.parent.mkdir(parents=True)
+        ref.write_text("x")
+        (ref.parents[1] / "SKILL.md").write_text("---\nname: hooks\n---\n")
+        (data / "skill-packs/craft" / version / "CONVENTIONS.md").write_text("x")
+    v1 = data / "skill-packs/craft/v1"
+    (world / "skills").mkdir(parents=True)
+    (world / "skills/hooks").symlink_to(v1 / "shorts/skills/hooks", target_is_directory=True)
+    script = Script(
+        [
+            Call("Read", {"file_path": str(world / "skills/hooks/references/rules.md")}),
+            Call("Read", {"file_path": str(v1 / "CONVENTIONS.md")}),
+            Call("Read", {"file_path": str(data / "skill-packs/craft/v2/CONVENTIONS.md")}),
+            GRAPH,
+            CLAIM,
+            FINISH,
+        ],
+        PASS,
+    )
+    swarm = _swarm(board, data / "worlds", script)
+    swarm.run_stage(W, R, S, "research", dict(STAGE), world)
+    assert _tools(board, "denied") == ["Read"]
+    assert _tools(board)[:2] == ["Read", "Read"]
+    assert _worker(board).skills == [f"{W}:hooks"]  # and it loads as any world skill
+
+
 OFFLINE = Die("API Error: Can't reach the API server (EAI_AGAIN)")
 
 

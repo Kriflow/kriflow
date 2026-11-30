@@ -139,10 +139,16 @@ test("lists the skills the cast loads, each with where it came from", async () =
         skill("cite", { source: "shared", path: "skills/cite/SKILL.md" }),
         skill("hand"),
         skill("hooks", { version: 2, run_id: "run_01HXABC", created_at: video.created_at }),
+        skill("pacing", { source: "pack", pack: "craft@v1", path: "skill-packs/craft/v1/shorts/skills/pacing/SKILL.md" }),
+        skill("pacing", { version: 1, set_aside_by: "craft@v1", path: "worlds/world_1/archived-skills/pacing/SKILL.md" }),
       ]),
   });
   const { screen } = await mountAt("/worlds/world_1/cast");
   await expect.element(screen.getByRole("heading", { name: "Skills" })).toBeVisible();
+  await expect.element(screen.getByTestId("skill-pacing")).toMatchTextContent(/skill pack.*From the Skill Pack craft@v1.*pack's own repo/);
+  await expect.element(screen.getByTestId("skill-set-aside-pacing")).not.toBeInTheDocument(); // not loaded, so with the archived ones
+  await screen.getByRole("button", { name: /Show archived/ }).click();
+  await expect.element(screen.getByTestId("skill-set-aside-pacing")).toMatchTextContent(/set aside.*Set aside by the Skill Pack craft@v1.*back when the pack is unpinned/);
   await expect.element(screen.getByTestId("skill-cite")).toMatchTextContent(/cite.*shared.*About cite\..*every world reads it/);
   await expect.element(screen.getByTestId("skill-hand")).toMatchTextContent(/this world.*Hand-written/);
   await expect.element(screen.getByTestId("skill-hooks")).toMatchTextContent(/this world.*v2 · from run 1HXABC/);

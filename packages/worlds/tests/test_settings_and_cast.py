@@ -229,3 +229,18 @@ def test_the_record_folds_tasks_first_verdicts_send_backs_and_cost(worlds: World
     assert folded["worker-3"] == Record(tasks_done=1)
     assert folded["judge"] == Record(cost_usd=0.1)
     assert records([]) == {}
+
+
+def test_a_new_world_pins_no_skill_pack_and_a_pin_is_a_setting(worlds: Worlds) -> None:
+    world = worlds.create("Shorts")
+    assert world.skill_packs == {}
+    pinned = worlds.configure(world.id, {"skill_packs": {"craft": "v1.2.0"}})
+    assert pinned is not None and pinned.skill_packs == {"craft": "v1.2.0"}
+    assert worlds.get(world.id) == pinned and worlds.list_all() == [pinned]
+    last = worlds.events_after(world.id)[-1]
+    assert last.type == "world.updated" and last.payload["skill_packs"] == {"craft": "v1.2.0"}
+    cleared = worlds.configure(world.id, {"skill_packs": {}})
+    assert cleared is not None and cleared.skill_packs == {}
+    for bad in ["craft", {"craft": 1}, {"../up": "v1"}, {"craft": "a/b"}, {"craft": "--x"}]:
+        with pytest.raises(ValueError, match="skill pack"):
+            worlds.configure(world.id, {"skill_packs": bad})

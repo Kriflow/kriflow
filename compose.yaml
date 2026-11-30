@@ -115,6 +115,11 @@ services:
       # The pnpm store Build Sessions share: a build's node_modules links into it, the render reads it.
       - { type: volume, source: data, target: /data/pnpm-store, volume: { subpath: pnpm-store } }
       - { type: volume, source: data, target: /data/sandbox, volume: { subpath: sandbox } }
+      # The shared skills a world's skills folder links into, and the Skill Pack installs a world
+      # pins (README, Skill Packs): a Build Session reads them, scripts included, and writes
+      # neither. A session's sandbox still allows only the packs its own world pins.
+      - { type: volume, source: data, target: /data/skills, read_only: true, volume: { subpath: skills } }
+      - { type: volume, source: data, target: /data/skill-packs, read_only: true, volume: { subpath: skill-packs } }
       # A Build Session's Claude Code transcripts (HOME is the api's, /root), on the volume, so a
       # paused or interrupted build resumes its session after the container is recreated (issue
       # 423). Its own subpath: only Build Sessions write here, never the api's agents.
@@ -135,7 +140,7 @@ services:
     build: .
     volumes:
       - data:/data
-    entrypoint: ["mkdir", "-p", "/data/packages", "/data/worlds", "/data/npm-cache", "/data/pnpm-store", "/data/sandbox", "/data/claude", "/data/claude-builds"]
+    entrypoint: ["mkdir", "-p", "/data/packages", "/data/worlds", "/data/npm-cache", "/data/pnpm-store", "/data/sandbox", "/data/claude", "/data/claude-builds", "/data/skills", "/data/skill-packs"]
     command: []
     healthcheck:
       disable: true

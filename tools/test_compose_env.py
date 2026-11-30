@@ -68,6 +68,20 @@ def test_claude_transcripts_live_on_the_volume_in_the_api_and_the_sandbox() -> N
     assert all(f"/data/{s}" in made for s in subpaths.values())
 
 
+def test_the_sandbox_reads_skills_and_skill_packs_and_can_write_neither() -> None:
+    # A Build Session's CLI runs in `sandbox` (issue 630): it reads the shared skills a world
+    # links and the Skill Packs a world pins at the api's paths, read-only, from folders
+    # `folders` makes first (a subpath that is not there fails the container's start).
+    compose = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]
+    mounts = {v["target"]: v for v in compose["sandbox"]["volumes"] if isinstance(v, dict)}
+    for name in ("skills", "skill-packs"):
+        mount = mounts[f"/data/{name}"]
+        assert mount["source"] == "data" and mount["volume"]["subpath"] == name
+        assert mount["read_only"] is True
+        assert f"/data/{name}" in compose["folders"]["entrypoint"]
+    assert "read_only" not in mounts["/data/worlds"]  # as before: builds write there
+
+
 @pytest.mark.skipif(not shutil.which("docker"), reason="needs the docker compose CLI")
 def test_an_env_of_old_names_fills_the_new_ones_on_the_same_project(tmp_path: Path) -> None:
     """The box's .env says SWARMIFY_* (kriflow#594): the api gets KRIFLOW_* from it, the old

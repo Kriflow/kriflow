@@ -3,9 +3,9 @@
 Each world owns a folder under `<data_dir>/worlds/<id>` (files are memory, ADR 0001), with an
 empty `assets/` for the operator's reusable files, and a row plus an event stream in SQLite
 (state). Deleting a world removes both. Its settings (monthly budget, run cap, retention, agent
-count, models, skin) and the edits to its Cast live on the row and in `cast_edits`; every change
-is an event on the world's stream. Sprite packs, the art skins draw the cast with, are
-installed once per install (`packs`).
+count, models, skin, Skill Pack pins) and the edits to its Cast live on the row and in
+`cast_edits`; every change is an event on the world's stream. Sprite packs, the art skins draw
+the cast with, are installed once per install (`packs`).
 """
 
 import re
@@ -73,6 +73,8 @@ MAX_RETENTION_DAYS = 3650
 MODEL_ID = re.compile(r"[\w.:\-\[\]@/]{1,100}")
 """A model id: one word of up to 100 characters."""
 MAX_RUN_CAP = 8
+PIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+"""A Skill Pack's name or version as a pin holds it: a folder name, never a path."""
 MAX_NAME = 120
 
 
@@ -100,6 +102,12 @@ def check_settings(changes: dict[str, Any]) -> None:
                 raise ValueError(f"the agent count is 1 to {MAX_AGENTS}, got {value}")
         elif key == "skin":
             check_skin(value)
+        elif key == "skill_packs":
+            if not (
+                isinstance(value, dict)
+                and all(isinstance(v, str) and PIN.fullmatch(v) for kv in value.items() for v in kv)
+            ):
+                raise ValueError("skill pack pins are pack names to versions, each one plain word")
         elif key in MODELS:
             if value is not None and not (isinstance(value, str) and MODEL_ID.fullmatch(value)):
                 raise ValueError(f"a model is a model id such as claude-opus-5-5, got {value!r}")
@@ -180,7 +188,8 @@ class Worlds:
 
     def configure(self, world_id: str, changes: dict[str, Any]) -> World | None:
         """Change the given settings (`name`, `monthly_budget_usd`, `run_cap`, `retention_days`,
-        `agent_count`, `model`, the per-role `<role>_model` and `skin`, replaced whole). Raises
+        `agent_count`, `model`, the per-role `<role>_model`, and `skin` and `skill_packs`, each
+        replaced whole; Learning is who sets `skill_packs`, after checking the pin). Raises
         ValueError for a value out of range; None for an unknown world. Shrinking the cast drops
         the looks of the agents it leaves out of the skin."""
         if isinstance(changes.get("name"), str):

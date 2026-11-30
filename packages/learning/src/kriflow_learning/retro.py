@@ -366,11 +366,24 @@ def parse_retro(output: Any) -> Retro:
     return Retro(skill, workflow)
 
 
-def proposal_markdown(skill: SkillChange | None, workflow: WorkflowSuggestion | None) -> str:
-    """The proposal artifact's body; the frontmatter is the caller's."""
+def proposal_markdown(
+    skill: SkillChange | None, workflow: WorkflowSuggestion | None, pack: str | None = None
+) -> str:
+    """The proposal artifact's body; the frontmatter is the caller's. `pack` is the Skill Pack
+    that owns the skill, which makes the change an upstream suggestion."""
     lines = ["# Retro proposal", ""]
+    if skill and pack:
+        lines += [
+            f"## Upstream suggestion for Skill Pack {pack}, skill {skill.name}: {skill.action}",
+            "",
+            "This skill belongs to a Skill Pack, so nothing is written to this World. Take the"
+            " change to the pack's own repo, then pin its next release.",
+            "",
+        ]
+    elif skill:
+        lines += [f"## Skill {skill.name}: {skill.action}", ""]
     if skill:
-        lines += [f"## Skill {skill.name}: {skill.action}", "", skill.summary, "", "Evidence:", ""]
+        lines += [skill.summary, "", "Evidence:", ""]
         lines += [f"- {e}" for e in skill.evidence]
         if skill.content:
             lines += ["", "```markdown", skill.content.strip(), "```"]

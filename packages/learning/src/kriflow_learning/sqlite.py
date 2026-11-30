@@ -70,8 +70,8 @@ class SqliteStorage:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "INSERT INTO skill_proposals (id, world_id, run_id, stage_id, skill, workflow,"
-                " status, note, path, created_at, decided_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " status, note, path, created_at, decided_at, pack)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     proposal.id,
                     proposal.world_id,
@@ -84,6 +84,7 @@ class SqliteStorage:
                     proposal.path,
                     proposal.created_at,
                     proposal.decided_at,
+                    proposal.pack,
                 ),
             )
             append(conn, event)
@@ -187,4 +188,5 @@ def _proposal(row: sqlite3.Row) -> Proposal:
         row["path"],
         row["created_at"],
         row["decided_at"],
+        row["pack"],
     )

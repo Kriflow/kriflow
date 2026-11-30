@@ -27,6 +27,7 @@ SETTINGS = (
     "agent_count",
     *MODELS,
     "skin",
+    "skill_packs",
 )
 """The columns `update_settings` may write."""
 
@@ -43,6 +44,7 @@ def _world(row: sqlite3.Row) -> World:
         row["agent_count"],
         *(row[k] for k in MODELS),
         skin=_skin(json.loads(row["skin"])) if row["skin"] else Skin(),
+        skill_packs=json.loads(row["skill_packs"]) if row["skill_packs"] else {},
     )
 
 
@@ -102,7 +104,9 @@ class SqliteStorage:
             conn.execute("BEGIN IMMEDIATE")
             if changes:
                 assignments = ", ".join(f"{k} = ?" for k in changes)
-                values = [json.dumps(v) if k == "skin" else v for k, v in changes.items()]
+                values = [
+                    json.dumps(v) if k in ("skin", "skill_packs") else v for k, v in changes.items()
+                ]
                 found = conn.execute(
                     f"UPDATE worlds SET {assignments} WHERE id = ?", (*values, world_id)
                 ).rowcount

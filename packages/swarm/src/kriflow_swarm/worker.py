@@ -1561,9 +1561,12 @@ class _Hooks:
             return f"{tool} is not allowed in this stage."
         if tool == "Read":
             path = Path(str(input.get("file_path", "")))
-            roots = (self.world_folder, self.shared_skills)
+            # The world, the shared skills and the Skill Packs it pins, whole: a pack skill's
+            # reference files and the pack's shared files are read by the install's path.
+            data = self.world_folder.parent.parent
+            roots = (self.world_folder, self.shared_skills, *builds.packs(self.world_folder, data))
             if not path.is_absolute() or not any(path.resolve().is_relative_to(r) for r in roots):
-                return "Read is limited to this world's folder."
+                return "Read is limited to this world's folder and the Skill Packs it pins."
         if (
             tool == CLAIM
             and self.graph_first

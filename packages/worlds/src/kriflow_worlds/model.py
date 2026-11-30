@@ -48,6 +48,9 @@ class World:
     retro_model: str | None = None
     """Per-role overrides of `model`, set on the Cast. None: the world's model."""
     skin: Skin = field(default_factory=Skin)
+    skill_packs: dict[str, str] = field(default_factory=dict)
+    """The Skill Packs the world pins, pack name to version. Empty until the operator pins one;
+    Learning checks a pin against the installs and links its skills in."""
 
     def model_for(self, role: str | None) -> str | None:
         """The role's override, else the world's model; None leaves it to the global default.

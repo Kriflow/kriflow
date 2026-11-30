@@ -1059,10 +1059,17 @@ function SkillGate({
       {skill && (
         <section data-testid="skill-change">
           <b>
+            {proposal.pack && `Upstream suggestion for the Skill Pack ${proposal.pack}: `}
             {skill.action === "new" && `New skill ${skill.name}`}
             {skill.action === "changed" && `Change skill ${skill.name}`}
             {skill.action === "retired" && `Retire skill ${skill.name}`}
           </b>
+          {proposal.pack && (
+            <p data-testid="upstream">
+              This skill belongs to a Skill Pack, so approving writes nothing to this world. Take the change to the pack's own repo, then pin its
+              next release.
+            </p>
+          )}
           <p>{skill.summary}</p>
           <ul aria-label="Evidence">
             {(skill.evidence ?? []).map((e) => (

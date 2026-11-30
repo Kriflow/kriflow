@@ -463,6 +463,7 @@ function RetroPanel({ run, stage }: { run: Run; stage: Stage }) {
       {proposal.skill && (
         <p>
           <b>
+            {proposal.pack ? `Upstream suggestion for the Skill Pack ${proposal.pack}: ` : ""}
             {proposal.skill.action === "new" ? "New skill" : proposal.skill.action === "changed" ? "Change skill" : "Retire skill"}{" "}
             {proposal.skill.name}
           </b>

@@ -1,7 +1,7 @@
 """Ports of the Learning context (ADR 0012): Storage (SQLite now) and the agent runtime, as
 the one question the Retro asks it: a short read-only session answering structured JSON."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 from kriflow_kernel import Event
@@ -46,6 +46,29 @@ class Storage(Protocol):
         ...
 
     def delete_world(self, world_id: str) -> None: ...
+
+
+class Pins(Protocol):
+    """Where a world's Skill Pack pins are kept: with the world's settings, which Worlds owns."""
+
+    def get(self, world_id: str) -> Mapping[str, str]:
+        """Pack name to pinned version; empty for a world with no pin."""
+        ...
+
+    def set(self, world_id: str, pins: dict[str, str]) -> None: ...
+
+
+class MemoryPins:
+    """Pins kept in memory: what a Learning made without a pin store uses, and its tests."""
+
+    def __init__(self) -> None:
+        self.pins: dict[str, dict[str, str]] = {}
+
+    def get(self, world_id: str) -> Mapping[str, str]:
+        return self.pins.get(world_id, {})
+
+    def set(self, world_id: str, pins: dict[str, str]) -> None:
+        self.pins[world_id] = pins
 
 
 class Ask(Protocol):

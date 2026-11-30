@@ -1155,6 +1155,11 @@ class RunControl:
                 raise Illegal(f"only a finished run is archived; {run.name} is {run.status}")
         return self.storage.set_archived(family, _now())[0]
 
+    def record_skill_packs(self, run_id: str, packs: dict[str, str]) -> Run | None:
+        """Record the Skill Pack versions (pack name to version) a stage of the run loaded,
+        beside the package versions its workflow version pins. None for an unknown run."""
+        return self.storage.record_skill_packs(run_id, packs)
+
     def restore(self, run_id: str) -> Run:
         """Undo `archive` for the run and every run below it. Raises KeyError."""
         self._any(run_id)

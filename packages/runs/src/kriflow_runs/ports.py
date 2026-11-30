@@ -160,6 +160,11 @@ class Storage(Protocol):
         one transaction. Returns the runs that exist."""
         ...
 
+    def record_skill_packs(self, run_id: str, packs: dict[str, str]) -> Run | None:
+        """Add the Skill Pack versions a stage loaded to what the run recorded, appending
+        `run.updated` when that changed it. None for an unknown run."""
+        ...
+
     def open_gates(self) -> list[Gate]:
         """Every gate waiting on a person, across all worlds, newest first."""
         ...

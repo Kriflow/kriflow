@@ -2404,6 +2404,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skill-packs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Packs
+         * @description Which versions are installed, and which World is on which.
+         */
+        get: operations["list_packs_api_skill_packs_get"];
+        put?: never;
+        /**
+         * Install
+         * @description Install the pack at a tag into its own folder under the data dir, the release's tree
+         *     unchanged, beside any other version. 409 for a version installed already; 422, with
+         *     nothing left behind, for a tag the repo lacks, two skills with one name or a link out
+         *     of the pack.
+         */
+        post: operations["install_api_skill_packs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-packs/{pack}/pins/{world_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Pin
+         * @description Pin the World to one installed version of the pack (an upgrade is this, with the new
+         *     version): its skills load from the next stage on, and a World skill of the same name
+         *     is set aside. 422 for a version that is not installed.
+         */
+        put: operations["pin_api_skill_packs__pack__pins__world_id__put"];
+        post?: never;
+        /**
+         * Unpin
+         * @description Remove the World's pin: the pack's skills leave it and what they set aside is back.
+         */
+        delete: operations["unpin_api_skill_packs__pack__pins__world_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/evals/judge": {
         parameters: {
             query?: never;
@@ -3709,6 +3762,17 @@ export interface components {
             /** Problem */
             problem: string | null;
         };
+        /** Install */
+        Install: {
+            /** Source */
+            source: string;
+            /** Tag */
+            tag: string;
+            /** Name */
+            name?: string | null;
+            /** Token */
+            token?: string | null;
+        };
         /**
          * ItemView
          * @description An Item of a fan-out stage's latest visit as the timeline shows it, with its child run.
@@ -3823,6 +3887,13 @@ export interface components {
             archived_at?: string | null;
             /** Violations */
             violations?: components["schemas"]["Violation"][];
+        };
+        /** Listing */
+        Listing: {
+            /** Installed */
+            installed: components["schemas"]["SkillPack"][];
+            /** Worlds */
+            worlds: components["schemas"]["WorldPins"][];
         };
         /**
          * LogEntry
@@ -4397,6 +4468,11 @@ export interface components {
             /** Closes At */
             closes_at: string;
         };
+        /** Pin */
+        Pin: {
+            /** Version */
+            version: string;
+        };
         /** PinBody */
         PinBody: {
             /** Path */
@@ -4456,6 +4532,8 @@ export interface components {
             created_at: string;
             /** Decided At */
             decided_at?: string | null;
+            /** Pack */
+            pack?: string | null;
         };
         /**
          * PublishField
@@ -4754,6 +4832,10 @@ export interface components {
             last_run_seconds?: number | null;
             /** Archived At */
             archived_at?: string | null;
+            /** Skill Packs */
+            skill_packs?: {
+                [key: string]: string;
+            };
         };
         /**
          * RunChange
@@ -5059,8 +5141,8 @@ export interface components {
         };
         /**
          * Skill
-         * @description A skill as agents of the world load it: the world's own, or a shared one the world has
-         *     not overridden (world wins on conflict).
+         * @description A skill as agents of the world load it: a pinned Skill Pack's, the world's own, or a
+         *     shared one the world has not overridden (pack, then world, then shared).
          */
         Skill: {
             /** Name */
@@ -5071,7 +5153,7 @@ export interface components {
              * Source
              * @enum {string}
              */
-            source: "world" | "shared";
+            source: "world" | "shared" | "pack";
             /** Path */
             path: string;
             /** Content */
@@ -5084,6 +5166,10 @@ export interface components {
             created_at?: string | null;
             /** Archived At */
             archived_at?: string | null;
+            /** Pack */
+            pack?: string | null;
+            /** Set Aside By */
+            set_aside_by?: string | null;
         };
         /**
          * SkillChange
@@ -5100,6 +5186,18 @@ export interface components {
             summary: string;
             /** Evidence */
             evidence?: string[];
+        };
+        /**
+         * SkillPack
+         * @description One installed version of a Skill Pack and the names of the skills found in it.
+         */
+        SkillPack: {
+            /** Name */
+            name: string;
+            /** Version */
+            version: string;
+            /** Skills */
+            skills: string[];
         };
         /**
          * SkillVersion
@@ -5801,6 +5899,10 @@ export interface components {
             /** Retro Model */
             retro_model?: string | null;
             skin?: components["schemas"]["Skin"];
+            /** Skill Packs */
+            skill_packs?: {
+                [key: string]: string;
+            };
         };
         /**
          * WorldList
@@ -5826,6 +5928,23 @@ export interface components {
             updated_at: string;
             /** Published */
             published?: string | null;
+        };
+        /**
+         * WorldPins
+         * @description Which version of each Skill Pack a World is on, and the World's own skills those packs
+         *     set aside (kept on disk, not loaded, back on unpin).
+         */
+        WorldPins: {
+            /** World Id */
+            world_id: string;
+            /** Name */
+            name: string;
+            /** Pins */
+            pins: {
+                [key: string]: string;
+            };
+            /** Set Aside */
+            set_aside: string[];
         };
         /** WorldRef */
         WorldRef: {
@@ -10717,6 +10836,144 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Scorecard"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_packs_api_skill_packs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Listing"];
+                };
+            };
+        };
+    };
+    install_api_skill_packs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Install"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillPack"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    pin_api_skill_packs__pack__pins__world_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pack: string;
+                world_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Pin"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldPins"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    unpin_api_skill_packs__pack__pins__world_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pack: string;
+                world_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldPins"];
                 };
             };
             /** @description Not Found */
