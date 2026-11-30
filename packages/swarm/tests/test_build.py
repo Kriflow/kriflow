@@ -233,6 +233,21 @@ def test_the_hooks_keep_every_file_tool_in_the_folder(board: SqliteStorage, data
         ("Bash", {"command": "source .env"}, True),
         ("Bash", {"command": "cat {world}/runs/r/s0/artifacts/script.md"}, False),
         ("Bash", {"command": "cat {data}/worlds/x/notes.md"}, True),
+        # A readable folder followed by the shell's punctuation is still only that folder.
+        ("Bash", {"command": "cd {build}; ls"}, False),
+        ("Bash", {"command": "ls {build}|head"}, False),
+        ("Bash", {"command": "(cd {build}) && ls"}, False),
+        ("Bash", {"command": "cd {build}&&make"}, False),
+        ("Bash", {"command": "X=$(ls {build})"}, False),
+        ("Bash", {"command": "x=`ls {build}`"}, False),
+        ("Bash", {"command": "PYTHONPATH={build}:{build}/src python x.py"}, False),
+        ("Bash", {"command": "for f in a b; do cat {build}/$f; done"}, False),
+        ("Bash", {"command": "cat {build}/src/.env"}, True),
+        # A hop out that is quoted, or that the shell puts together.
+        ("Bash", {"command": 'cat {build}/"../../../../../w2/x"'}, True),
+        ("Bash", {"command": "cat {build}/$(echo ..)/../../w2/x"}, True),
+        ("Glob", {"pattern": "a/../../v10/*"}, True),
+        ("Glob", {"pattern": "src/**/*.ts"}, False),
     ],
 )
 def test_the_path_rules(tmp_path: Path, tool: str, input: dict, refused: bool) -> None:
@@ -240,7 +255,8 @@ def test_the_path_rules(tmp_path: Path, tool: str, input: dict, refused: bool) -
     folder.mkdir(parents=True)
     if "command" in input:
         world = str((tmp_path / "worlds/w").resolve())
-        input = {"command": input["command"].format(world=world, data=tmp_path.resolve())}
+        places = {"world": world, "data": tmp_path.resolve(), "build": folder.resolve()}
+        input = {"command": input["command"].format(**places)}
     got = build.refusal(tool, input, folder, tmp_path / "worlds/w", tmp_path)
     assert (got is not None) == refused, got
 
@@ -485,6 +501,14 @@ def test_a_build_reads_the_pinned_skill_pack_and_runs_its_scripts_and_writes_not
         ("Bash", {"command": f"cat {v1.resolve()}/.."}),
         ("Bash", {"command": f"ls {sibling}"}),  # another world, named as this one and more
         ("Bash", {"command": f"ls {world.resolve()}/../w2"}),
+        # Through the world's marker link, and hops spelled so a plain reading misses them.
+        ("Bash", {"command": f"cat {world.resolve()}/skill-packs/craft/../v2/x"}),
+        ("Bash", {"command": f'cat {v1.resolve()}"/../v2/CONVENTIONS.md"'}),
+        ("Bash", {"command": f"cat {v1.resolve()}/.\\./v2/x"}),
+        ("Bash", {"command": f"cat {v1.resolve()}/'..'/v2/x"}),
+        ("Bash", {"command": f"cat {v1.resolve()}/{{..,}}/v2/x"}),
+        ("Bash", {"command": f"cat {v1.resolve()}/$(echo ..)/v2/x"}),
+        ("Glob", {"pattern": "a/../../v2/*", "path": str(v1)}),
     ]:
         assert refused(tool, input), (tool, input)
 

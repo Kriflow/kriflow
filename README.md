@@ -904,8 +904,11 @@ and Grep rules allow the same; any other version stays denied with the rest of t
 directory. What is pinned is read off the World's marker links (`worlds/<id>/skill-packs/<pack>`,
 Skill Packs, below), not off the skills it loads, so a pack with every skill archived, or one
 that ships only shared files and scripts, is readable too. The Bash tripwire knows a readable
-folder by its whole name (`v1` is not `v1.1`) and refuses a path that climbs out of one with
-`..`. The prompt also carries generated lines about each pinned pack: where it is, and which of
+folder by its whole name (`v1` is not `v1.1`), lets it be followed by the shell's punctuation
+(`cd <folder>; ls`), and refuses a path spelled in the command that leaves one, by `..`, quoted
+or not, or through a link such as a marker. It reads the command's text only: a write into a
+pinned install, or a path a variable or a script puts together, is the sandbox's to deny, and
+it does. The prompt also carries generated lines about each pinned pack: where it is, and which of
 the connectors lent to the stage fills which of the pack's requests (the World's request table,
 Skill Packs, below); a World with no pin gets none. Its params `model` (over the
 world's worker model, the Cast), `max_turns` (80) and `minutes` (20) set the session's model and

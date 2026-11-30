@@ -84,6 +84,14 @@ def test_two_skills_with_one_name_or_a_link_out_of_the_pack_refuse_the_install(
     with pytest.raises(PackError, match="out of the pack"):
         learning.packs.install(str(repo), "v5")
     (repo / "shorts/abs.md").unlink()
+    os.symlink("loop2", repo / "loop1")  # links that lead only to each other
+    os.symlink("loop1", repo / "loop2")
+    release(repo, "v5.1")
+    with pytest.raises(PackError, match=r"loop\d is a link out of the pack"):
+        learning.packs.install(str(repo), "v5.1")
+    assert not (tmp_path / "skill-packs/craft").exists()
+    (repo / "loop1").unlink()
+    (repo / "loop2").unlink()
     os.symlink("../CONVENTIONS.md", repo / "shorts/CONVENTIONS.md")  # a link inside is kept
     release(repo, "v6")
     learning.packs.install(str(repo), "v6")
@@ -333,7 +341,7 @@ def test_a_set_aside_skill_loads_again_when_the_install_vanishes_and_is_never_lo
 
 
 def test_a_second_folder_of_a_set_aside_name_never_replaces_the_copy_kept(
-    learning: Learning, tmp_path: Path, repo: Path
+    learning: Learning, tmp_path: Path, repo: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     world = tmp_path / "worlds" / WORLD
     learning.write_skill(WORLD, "hooks", OWN)
@@ -348,6 +356,7 @@ def test_a_second_folder_of_a_set_aside_name_never_replaces_the_copy_kept(
     assert (kept / "hooks/SKILL.md").read_text() == OWN  # the original, untouched
     assert (kept / "hooks.1/SKILL.md").read_text() == "first by hand"
     assert (kept / "hooks.2/SKILL.md").read_text() == "second by hand"
+    assert [r.getMessage().rsplit("/", 1)[1] for r in caplog.records] == ["hooks.1", "hooks.2"]
     learning.unpin_pack(WORLD, "craft")
     assert (world / "skills/hooks/SKILL.md").read_text() == OWN  # the original is what returns
     assert (kept / "hooks.1").is_dir() and (kept / "hooks.2").is_dir()  # kept, never loaded
@@ -391,8 +400,15 @@ def test_each_pinned_pack_has_one_marker_link_whatever_skills_the_world_loads(
     learning.pin_pack(WORLD, "craft", "v2")
     assert (marks / "craft").resolve() == v2.resolve()
     os.symlink(v1, marks / "old")  # by hand: the pins are what the sync keeps
+    # A real folder made by hand where the marker goes is moved aside, and the marker is back.
+    (marks / "craft").unlink()
+    (marks / "craft").mkdir()
+    (marks / "craft/note.md").write_text("mine")
+    learning.sync(WORLD)
+    assert (marks / "craft").is_symlink() and (marks / "craft").resolve() == v2.resolve()
+    assert (marks / ".craft.1/note.md").read_text() == "mine"
     learning.unpin_pack(WORLD, "craft")
-    assert list(marks.iterdir()) == []
+    assert [m.name for m in marks.iterdir()] == [".craft.1"]
 
 
 def test_an_install_records_the_tags_commit_and_a_moved_tag_is_said_plainly(
@@ -484,6 +500,8 @@ def test_brief_lines_state_where_the_pack_is_and_which_lent_connector_fills_whic
         learning.set_requests(WORLD, "craft", "requests.json", {"voice": "tts"})
     with pytest.raises(ValueError, match="nope.json"):
         learning.set_requests(WORLD, "craft", "nope.json", {})
+    with pytest.raises(ValueError, match=r"not a request id or a connector name: 'render:video'"):
+        learning.set_requests(WORLD, "craft", "requests.json", {"render:video": "sketch"})
     with pytest.raises(ValueError, match="nope.json"):
         learning.set_requests(WORLD, "craft", "../v3/nope.json", {})
     assert learning.requests(WORLD) == {}

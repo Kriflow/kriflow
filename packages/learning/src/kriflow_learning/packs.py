@@ -132,7 +132,12 @@ def _check(tree: Path) -> None:
             path = Path(folder) / name
             if not path.is_symlink():
                 continue
-            inside = not os.path.isabs(os.readlink(path)) and path.resolve().is_relative_to(root)
+            try:
+                inside = not os.path.isabs(os.readlink(path)) and path.resolve().is_relative_to(
+                    root
+                )
+            except (OSError, RuntimeError):  # a loop of links leads nowhere in the pack
+                inside = False
             if not inside:
                 raise PackError(f"{path.relative_to(tree)} is a link out of the pack")
     for name, folders in find_skills(tree).items():

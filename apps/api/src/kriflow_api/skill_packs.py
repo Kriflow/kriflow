@@ -129,7 +129,8 @@ def router(learning: Learning, worlds: Worlds) -> APIRouter:
         except KeyError as exc:
             raise HTTPException(404, f"{pack} {version} is not installed") from exc
         except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
+            on = [w.name for w in worlds.list_all() if w.skill_packs.get(pack) == version]
+            raise HTTPException(409, f"{exc} (Worlds: {', '.join(on)})") from exc
 
     @api.get("/suggestions")
     def suggestions() -> list[Suggestion]:

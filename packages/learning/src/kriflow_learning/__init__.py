@@ -32,7 +32,7 @@ from kriflow_learning.model import (
     SkillVersion,
     WorkflowSuggestion,
 )
-from kriflow_learning.packs import PackError, SkillPack, SkillPacks
+from kriflow_learning.packs import VERSION, PackError, SkillPack, SkillPacks
 from kriflow_learning.ports import Ask, MemoryPins, Pins, Requests, Storage
 from kriflow_learning.retro import (
     RECURRENCE,
@@ -169,6 +169,13 @@ class Learning:
         version = self.pins.get(world_id).get(pack)
         if version is None:
             raise ValueError(f"the world does not pin {pack}")
+        # A request id and a connector name are plain words, as a pin's names are (Worlds stores
+        # no other): said here, by name, before the pack's list is read.
+        if odd := sorted(w for kv in fills.items() for w in kv if not VERSION.fullmatch(w)):
+            raise ValueError(
+                f"not a request id or a connector name: {', '.join(map(repr, odd))}"
+                " (letters, digits, . _ + -, at most 64)"
+            )
         known = self.packs.requests(pack, version, file)
         if known is None:
             raise ValueError(f"{pack} {version} has no list of requests at {file}")

@@ -137,6 +137,7 @@ def test_install_list_pin_and_unpin(client: TestClient, tmp_path: Path, repo: Pa
         v1, v2 = "/api/skill-packs/craft/versions/v1", "/api/skill-packs/craft/versions/v2"
         refused = client.delete(v2)
         assert refused.status_code == 409 and world["id"] in refused.json()["detail"]
+        assert f"(Worlds: {world['name']})" in refused.json()["detail"]  # by name too
         assert (tmp_path / "skill-packs/craft/v2/CONVENTIONS.md").is_file()
         gone = client.delete(v1)
         assert gone.status_code == 200 and gone.json()["version"] == "v1"

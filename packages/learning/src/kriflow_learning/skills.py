@@ -15,6 +15,7 @@ a pack skill from a shared one. A pack skill is never written here. Nothing in `
 is ever deleted or overwritten by a sync.
 """
 
+import logging
 import shutil
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
@@ -22,6 +23,8 @@ from pathlib import Path
 from kriflow_learning.model import SKILL_NAME, Skill, Source
 from kriflow_learning.packs import PACKS, SKILL_FILE, SkillPacks
 from kriflow_learning.retro import frontmatter
+
+log = logging.getLogger(__name__)
 
 
 class PackSkill(ValueError):
@@ -115,6 +118,10 @@ class SkillFiles:
             kept = kept.with_name(f"{own.name}.{n}")
         kept.parent.mkdir(exist_ok=True)
         own.rename(kept)
+        if n:  # listed nowhere, so said here: the operator finds it by this line or on disk
+            log.warning(
+                "world %s: a second copy of the skill %s is kept at %s", world_id, own.name, kept
+            )
 
     def marks(self, world_id: str) -> Path:
         """The world's marker folder: one link per pack it pins, `<pack>` to the pinned install,
@@ -136,8 +143,19 @@ class SkillFiles:
             if link.is_symlink() and pinned.get(link.name) != link.resolve():
                 link.unlink()
         for pack, folder in pinned.items():
-            if not ((marks / pack).is_symlink() or (marks / pack).exists()):
-                (marks / pack).symlink_to(folder, target_is_directory=True)
+            mark = marks / pack
+            if not mark.is_symlink() and mark.exists():
+                # Not ours: a folder or file made by hand where the marker goes would leave the
+                # pinned pack unreadable. Moved aside under a name no pack has, never removed.
+                aside = next(
+                    a for n in range(1, 10_000) if not (a := marks / f".{pack}.{n}").exists()
+                )
+                mark.rename(aside)
+                log.warning(
+                    "world %s: %s was in the way of a marker, now %s", world_id, mark, aside
+                )
+            if not mark.is_symlink():
+                mark.symlink_to(folder, target_is_directory=True)
 
     def read(self, world_id: str, name: str) -> str | None:
         path = self.world_dir(world_id) / name / SKILL_FILE

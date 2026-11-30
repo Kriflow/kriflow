@@ -34,15 +34,26 @@ WRITES = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path"}
 READS = {"Read": "file_path", "Glob": "path", "Grep": "path"}
 _ENV = re.compile(r"(?<![\w.-])\.env(?![\w.-])")
 _CLIMBS = "\0"
-"""Left in a Bash command where a path starting at a readable folder climbs out of it."""
+"""Left in a Bash command where a path starting at a readable folder leaves it."""
+_TAIL = r"""(?![\w.+-])([^\s|;&)<>:]*)"""
+"""After a readable folder's name in a Bash command: the name ends there (`v1` is not in `v1.1`
+or `v10`), and the rest of its path runs to a space or the shell's punctuation, quotes kept."""
+_SPELLED = re.compile(r"""['"\\]""")
 
 
-def _seen(match: re.Match[str]) -> str:
-    """A readable folder named in a Bash command, with the rest of its path: gone from the
-    text the tripwire reads on, unless `..` takes the path out of the folder again."""
-    rest = match.group(1)
-    inside = os.path.normpath("in" + rest).split("/")[0] == "in"
-    return rest if inside else _CLIMBS
+def _leaves(folder: Path, tail: str, command: str, roots: Sequence[Path]) -> bool:
+    """Whether `folder` + `tail`, as a Bash command spells it, is a path out of every root.
+    Resolved on disk with quotes and backslashes dropped, so `..`, a link on the way (the world's
+    marker link to a pinned Skill Pack) and a hop spelled `"../x"` or `.\\.` all count. A tail
+    the shell puts together (`$`, a backtick, braces) cannot be read, so it leaves when the
+    command has a `..` to put in."""
+    if ("{" in tail and ".." in tail) or (set("$`") & set(tail.rstrip("`")) and ".." in command):
+        return True
+    try:
+        target = Path(str(folder) + _SPELLED.sub("", tail).rstrip("`")).resolve()
+    except (OSError, RuntimeError, ValueError):  # a link loop, a name too long
+        return True
+    return not any(target.is_relative_to(r) for r in roots)
 
 
 SKILLS = "skills"
@@ -168,7 +179,9 @@ def refusal(
     tool: str, input: dict[str, Any], build: Path, world_folder: Path, data_dir: Path
 ) -> str | None:
     """Why the build session may not make this call, by the path rules; None allows it.
-    The Bash check is a tripwire on the command's text; the sandbox is the wall."""
+    The Bash check is a tripwire on the command's text; the sandbox is the wall. It reads reads
+    only, and only paths spelled in the command: a write into a readable folder, or a path a
+    variable or a script puts together, is the sandbox's to deny."""
     build, world_folder, data_dir = build.resolve(), world_folder.resolve(), data_dir.resolve()
     pinned = packs(world_folder, data_dir)
     if tool in WRITES:
@@ -178,7 +191,8 @@ def refusal(
         path = str(input.get(READS[tool]) or build)
         pattern = str(input.get("pattern") or "") if tool == "Glob" else ""
         roots = (build, world_folder, data_dir / SKILLS, *pinned)
-        if not _within(path, build, *roots) or pattern.startswith(("/", "~", "..")):
+        climbs = pattern.startswith(("/", "~")) or ".." in Path(pattern).parts
+        if not _within(path, build, *roots) or climbs:
             return (
                 f"{tool} is limited to the build folder, this world's folder and the Skill"
                 " Packs it pins."
@@ -189,13 +203,19 @@ def refusal(
         if input.get("dangerouslyDisableSandbox"):
             return "Bash runs only inside the sandbox."
         command = str(input.get("command") or "")
-        # Inside the data directory, but readable. A folder is named only where its name ends:
-        # `v1` is not in `v1.1` or `v10`, nor this world's folder in a longer-named sibling's.
+        # Inside the data directory, but readable: gone from the text read on below, with the
+        # rest of its path, unless that path leaves what is readable.
+        roots = (build, world_folder, data_dir / SKILLS, *pinned)
+
+        def seen(match: re.Match[str], folder: Path) -> str:
+            tail = match.group(1)
+            return _CLIMBS if _leaves(folder, tail, command, roots) else tail
+
         for folder in (build, world_folder, *pinned):
-            named = re.escape(str(folder)) + r"""(?![\w.+-])([^\s'"]*)"""
-            command = re.sub(named, _seen, command)
+            named = re.escape(str(folder)) + _TAIL
+            command = re.sub(named, lambda m, f=folder: seen(m, f), command)
         if _CLIMBS in command:
-            return "Bash may not climb out of a readable folder with `..`."
+            return "Bash may not leave a readable folder, by `..` or by a link."
         names = {str(data_dir)}
         if data_dir.is_relative_to(Path.home()):
             names.add(f"~/{data_dir.relative_to(Path.home())}")
