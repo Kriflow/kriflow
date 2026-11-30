@@ -254,9 +254,10 @@ def test_the_build_sessions_remotion_cli_renders_a_still_with_the_render_package
     rules = build.sandbox(folder, world, data, data / "npm-cache", [], installs=[install])
     names = ("chrome-headless-shell", "headless_shell")
     shell = next(p for p in browsers.resolve().rglob("*") if p.name in names and p.is_file())
-    # the sandbox's own temp folder, which Claude Code makes before a session's first command
-    still = 'mkdir -p "$TMPDIR" && node_modules/.bin/remotion still proof/index.ts Proof out.png'
-    still += " --frame=0"
+    # The sandbox's TMPDIR, writable in it, which Claude Code makes before a session's first
+    # command and this harness must make itself: Chrome's profile goes there.
+    Path("/tmp/claude").mkdir(exist_ok=True)
+    still = "node_modules/.bin/remotion still proof/index.ts Proof out.png --frame=0"
 
     def bash(command: str) -> subprocess.CompletedProcess[str]:
         args = json.dumps([rules["filesystem"], str(folder.resolve()), command])
