@@ -7,22 +7,36 @@ is told apart from a world's own; writing a world version replaces the link with
 
 An archived skill is kept out of that folder: a shared one is not linked, the world's own moves
 to `worlds/<id>/archived-skills/<name>` until it is restored.
+
+A Skill Pack the world pins (`packs`) is linked in the same way, and its skills win: over a
+shared skill of the same name, and over the world's own, which is set aside in that same
+`archived-skills` folder for as long as the pack has a skill of its name. A link's target tells
+a pack skill from a shared one. A pack skill is never written here.
 """
 
+import os
 import shutil
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 
 from kriflow_learning.model import Skill, Source
+from kriflow_learning.packs import SKILL_FILE, SkillPacks
 from kriflow_learning.retro import frontmatter
 
-SKILL_FILE = "SKILL.md"
+
+class PackSkill(ValueError):
+    """A write to a skill a pinned Skill Pack owns: such a change goes to the pack's repo."""
 
 
 class SkillFiles:
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(
+        self, data_dir: Path, pins: Callable[[str], Mapping[str, str]] = lambda _world_id: {}
+    ) -> None:
+        """`pins` answers a world's pinned Skill Packs, pack name to version."""
         self.data_dir = data_dir
         self.shared = data_dir / "skills"
+        self.packs = SkillPacks(data_dir)
+        self.pins = pins
 
     def world_dir(self, world_id: str) -> Path:
         return self.data_dir / "worlds" / world_id / "skills"
@@ -33,37 +47,61 @@ class SkillFiles:
     def shared_names(self) -> list[str]:
         return sorted(p.parent.name for p in self.shared.glob(f"*/{SKILL_FILE}") if p.is_file())
 
+    def pack_skills(self, world_id: str) -> dict[str, tuple[Path, str]]:
+        """The skills of the world's pinned Skill Packs by name: each one's folder in the
+        install and its pack as `<pack>@<version>`. A pin whose install is gone gives none."""
+        found: dict[str, tuple[Path, str]] = {}
+        for pack, version in sorted(self.pins(world_id).items()):
+            for name, folder in self.packs.skills(pack, version).items():
+                found.setdefault(name, (folder, f"{pack}@{version}"))
+        return found
+
+    def pack_of(self, world_id: str, name: str) -> str | None:
+        """The pinned Skill Pack, as `<pack>@<version>`, that owns the skill; None for none."""
+        owner = self.pack_skills(world_id).get(name)
+        return owner[1] if owner else None
+
     def sync(self, world_id: str, archived: Collection[str] = ()) -> None:
-        """Link shared skills the world lacks; drop links whose shared skill is gone. Keep every
-        `archived` name out: no link, and the world's own moved to the archive folder."""
+        """Link the pinned packs' skills and the shared skills the world lacks; drop links whose
+        skill is gone or no longer the one to load. A pack skill wins: the world's own of its
+        name moves to the archive folder, set aside. Keep every `archived` name out: no link, and
+        the world's own moved to the archive folder."""
         # ponytail: symlinks, so both folders must share a filesystem (they do: one data dir).
         # Copy instead if the data dir ever spans volumes.
         folder = self.world_dir(world_id)
         if not folder.parent.is_dir():
             return
         folder.mkdir(exist_ok=True)
+        want = {name: self.shared / name for name in self.shared_names()}
+        packed = {name: path for name, (path, _pack) in self.pack_skills(world_id).items()}
+        want = {n: p for n, p in (want | packed).items() if n not in archived}
         for link in folder.iterdir():
-            if link.is_symlink() and (link.name in archived or not (link / SKILL_FILE).is_file()):
-                link.unlink()
-            elif link.name in archived and link.is_dir():
+            if link.is_symlink():
+                target = Path(os.readlink(link))
+                ours = target.is_relative_to(self.shared) or target.is_relative_to(self.packs.root)
+                stale = link.name in archived or not (link / SKILL_FILE).is_file()
+                # A link someone made by hand stays, unless a pack skill takes its name.
+                if stale or ((ours or link.name in packed) and want.get(link.name) != target):
+                    link.unlink()
+            elif link.is_dir() and (link.name in archived or link.name in packed):
                 kept = self.archive_dir(world_id) / link.name
                 if kept.is_dir():
                     shutil.rmtree(kept)
                 kept.parent.mkdir(exist_ok=True)
                 link.rename(kept)
-        for name in self.shared_names():
+        for name, source in want.items():
             target = folder / name
-            if name in archived:
-                continue
             if not target.exists() and not target.is_symlink():
-                target.symlink_to(self.shared / name, target_is_directory=True)
+                target.symlink_to(source, target_is_directory=True)
 
     def read(self, world_id: str, name: str) -> str | None:
         path = self.world_dir(world_id) / name / SKILL_FILE
         return path.read_text() if path.is_file() else None
 
     def write(self, world_id: str, name: str, content: str) -> Path:
-        """Write the world's own SKILL.md, replacing a link to a shared skill."""
+        """Write the world's own SKILL.md, replacing a link to a shared skill. Raises PackSkill
+        for a skill a pinned Skill Pack owns, loaded or archived: nothing is written."""
+        self.refuse_pack(world_id, name)
         folder = self.world_dir(world_id) / name
         if folder.is_symlink():
             folder.unlink()
@@ -71,6 +109,14 @@ class SkillFiles:
         path = folder / SKILL_FILE
         path.write_text(content if content.endswith("\n") else content + "\n")
         return path
+
+    def refuse_pack(self, world_id: str, name: str) -> None:
+        """Raise PackSkill when a pinned Skill Pack owns the skill."""
+        if pack := self.pack_of(world_id, name):
+            raise PackSkill(
+                f"{name} is a skill of the Skill Pack {pack}: a World cannot edit or shadow it."
+                " Take the change to the pack's own repo, then pin its next release."
+            )
 
     def remove(self, world_id: str, name: str) -> None:
         """Remove the world's own skill; a shared one of that name applies again on sync."""
@@ -88,27 +134,52 @@ class SkillFiles:
             kept.rename(self.world_dir(world_id) / name)
 
     def list_archived(self, world_id: str, archived: Collection[str]) -> list[Skill]:
-        """The `archived` skills still on disk: the world's own kept aside, else the shared one."""
+        """The `archived` skills still on disk: a pinned pack's, else the world's own kept
+        aside, else the shared one."""
+        packed = self.pack_skills(world_id)
         out = []
         for name in sorted(archived):
             own = self.archive_dir(world_id) / name / SKILL_FILE
             shared = self.shared / name / SKILL_FILE
-            if own.is_file():
+            if name in packed:
+                out.append(self._skill(packed[name][0] / SKILL_FILE, "pack", packed[name][1]))
+            elif own.is_file():
                 out.append(self._skill(own, "world"))
             elif shared.is_file():
                 out.append(self._skill(shared, "shared"))
         return out
 
-    def list(self, world_id: str, archived: Collection[str] = ()) -> list[Skill]:
-        """Every skill the world's agents load, by name: its own, and the shared ones linked in."""
-        self.sync(world_id, archived)
+    def list_set_aside(self, world_id: str, archived: Collection[str] = ()) -> list[Skill]:
+        """The world's own skills a pinned pack's skill of the same name set aside: kept on disk,
+        not loaded, each naming the pack. An `archived` name is listed as archived instead."""
         out = []
-        for path in sorted(self.world_dir(world_id).glob(f"*/{SKILL_FILE}")):
-            if path.is_file():
-                out.append(self._skill(path, "shared" if path.parent.is_symlink() else "world"))
+        for name, (_folder, pack) in sorted(self.pack_skills(world_id).items()):
+            own = self.archive_dir(world_id) / name / SKILL_FILE
+            if name not in archived and own.is_file():
+                out.append(self._skill(own, "world", set_aside_by=pack))
         return out
 
-    def _skill(self, path: Path, source: Source) -> Skill:
+    def list(self, world_id: str, archived: Collection[str] = ()) -> list[Skill]:
+        """Every skill the world's agents load, by name: its own, and the pinned packs' and the
+        shared ones linked in."""
+        self.sync(world_id, archived)
+        packed = self.pack_skills(world_id)
+        out = []
+        for path in sorted(self.world_dir(world_id).glob(f"*/{SKILL_FILE}")):
+            if not path.is_file():
+                continue
+            name = path.parent.name
+            if not path.parent.is_symlink():
+                out.append(self._skill(path, "world"))
+            elif name in packed and Path(os.readlink(path.parent)) == packed[name][0]:
+                out.append(self._skill(path, "pack", packed[name][1]))
+            else:
+                out.append(self._skill(path, "shared"))
+        return out
+
+    def _skill(
+        self, path: Path, source: Source, pack: str | None = None, set_aside_by: str | None = None
+    ) -> Skill:
         content = path.read_text()
         return Skill(
             path.parent.name,
@@ -116,4 +187,6 @@ class SkillFiles:
             source,
             str(path.relative_to(self.data_dir)),
             content,
+            pack=pack,
+            set_aside_by=set_aside_by,
         )

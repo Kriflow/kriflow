@@ -5,8 +5,9 @@ network domains; the core knows nothing of what it builds.
 Swarm agents have no shell. A build session does, inside its build folder only: the Agent SDK's OS
 sandbox (Seatbelt on macOS, bubblewrap on Linux) runs every Bash command with no way out
 (`allowUnsandboxedCommands: false`, `failIfUnavailable`), writes limited to the build folder, the
-npm cache and the pnpm store, reads of the data directory denied except those and the stage's
-own world (its read-only `assets/` included), and network limited to the domains the package
+npm cache and the pnpm store, reads of the data directory denied except those, the stage's
+own world (its read-only `assets/` included) and the Skill Packs that world pins (`packs`,
+read-only, scripts included), and network limited to the domains the package
 declares (`permissions.network`). The PreToolUse hooks enforce the same path rules on the file
 tools, so a sandbox that is off or misconfigured still cannot write outside the folder or read the
 data directory's `.env`; for Bash they refuse an unsandboxed command and, as a tripwire, one that
@@ -34,6 +35,8 @@ READS = {"Read": "file_path", "Glob": "path", "Grep": "path"}
 _ENV = re.compile(r"(?<![\w.-])\.env(?![\w.-])")
 SKILLS = "skills"
 """The data folder's shared skills, which a world's skills folder links into."""
+PACKS = "skill-packs"
+"""The data folder's Skill Pack installs, one folder per pack and version."""
 ASSET_FOLDER_LIMIT = 50
 """An asset subfolder holding more files than this is one line in the prompt."""
 ROLE: AgentRole = "worker"
@@ -61,6 +64,24 @@ def readable(build: Path, world_folder: Path) -> list[Path]:
     others = sorted(d for d in run.iterdir() if d.is_dir() and d != stage) if run.is_dir() else []
     assets = world_folder / "assets"
     return ([assets] if assets.is_dir() else []) + others
+
+
+def packs(world_folder: Path, data_dir: Path) -> list[Path]:
+    """The installs of the Skill Packs the world pins, read off its skills folder: Learning
+    links each pinned pack skill there, into `<data>/skill-packs/<pack>/<version>/`, and a pack
+    is pinned exactly while such a link exists. The whole install is the answer, so a skill's
+    reference files and the pack's shared files and scripts come with it. Resolved, and only a
+    link into a version's folder counts; no packs folder or no skills folder gives none."""
+    root = (data_dir / PACKS).resolve()
+    skills = world_folder / SKILLS
+    found = set()
+    for link in skills.iterdir() if skills.is_dir() else ():
+        target = link.resolve()
+        if link.is_symlink() and target.is_relative_to(root):
+            parts = target.relative_to(root).parts
+            if len(parts) > 2 and target.is_dir():
+                found.add(root / parts[0] / parts[1])
+    return sorted(found)
 
 
 _RUNTIME = os.environ.get("XDG_RUNTIME_DIR") if sys.platform == "linux" else None
@@ -110,7 +131,12 @@ def sandbox(
         "filesystem": {
             "allowWrite": [str(build), *shared],
             "denyRead": [str(data_dir)],
-            "allowRead": [str(build), *shared, *map(str, readable(build, world_folder))],
+            "allowRead": [
+                str(build),
+                *shared,
+                *map(str, readable(build, world_folder)),
+                *map(str, packs(world_folder, data_dir)),  # read-only: never in allowWrite
+            ],
         },
         "credentials": {
             "envVars": [{"name": n, "mode": "deny"} for n in [*secrets, *MODEL_CREDENTIALS]]
@@ -133,22 +159,26 @@ def refusal(
     """Why the build session may not make this call, by the path rules; None allows it.
     The Bash check is a tripwire on the command's text; the sandbox is the wall."""
     build, world_folder, data_dir = build.resolve(), world_folder.resolve(), data_dir.resolve()
+    pinned = packs(world_folder, data_dir)
     if tool in WRITES:
         if not _within(str(input.get(WRITES[tool]) or ""), build, build):
             return f"{tool} is limited to the build folder {build}."
     elif tool in READS:
         path = str(input.get(READS[tool]) or build)
         pattern = str(input.get("pattern") or "") if tool == "Glob" else ""
-        roots = (build, world_folder, data_dir / SKILLS)
+        roots = (build, world_folder, data_dir / SKILLS, *pinned)
         if not _within(path, build, *roots) or pattern.startswith(("/", "~", "..")):
-            return f"{tool} is limited to the build folder and this world's folder."
+            return (
+                f"{tool} is limited to the build folder, this world's folder and the Skill"
+                " Packs it pins."
+            )
         if _ENV.search(path):
             return "A .env file is never readable here."
     elif tool == "Bash":
         if input.get("dangerouslyDisableSandbox"):
             return "Bash runs only inside the sandbox."
         command = str(input.get("command") or "")
-        for folder in (build, world_folder):  # inside the data directory, but readable
+        for folder in (build, world_folder, *pinned):  # inside the data directory, but readable
             command = command.replace(str(folder), "")
         names = {str(data_dir)}
         if data_dir.is_relative_to(Path.home()):

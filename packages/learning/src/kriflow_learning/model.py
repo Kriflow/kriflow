@@ -8,7 +8,7 @@ from typing import Literal
 SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 """The Agent Skills spec: 1 to 64 lowercase letters, digits and hyphens, matching the folder."""
 ACTIONS = ("new", "changed", "retired")
-Source = Literal["world", "shared"]
+Source = Literal["world", "shared", "pack"]
 Status = Literal["pending", "approved", "rejected"]
 
 
@@ -30,8 +30,8 @@ class SkillVersion:
 
 @dataclass(frozen=True)
 class Skill:
-    """A skill as agents of the world load it: the world's own, or a shared one the world has
-    not overridden (world wins on conflict)."""
+    """A skill as agents of the world load it: a pinned Skill Pack's, the world's own, or a
+    shared one the world has not overridden (pack, then world, then shared)."""
 
     name: str
     description: str
@@ -45,6 +45,11 @@ class Skill:
     created_at: str | None = None
     archived_at: str | None = None
     """When it was archived, so no stage loads it; None while it is live."""
+    pack: str | None = None
+    """The Skill Pack a `pack` skill comes from, as `<pack>@<version>`."""
+    set_aside_by: str | None = None
+    """For the world's own skill a pinned Skill Pack's skill of the same name replaced: that
+    pack, as `<pack>@<version>`. Kept on disk, not loaded, back when the pack is unpinned."""
 
 
 @dataclass(frozen=True)
@@ -84,6 +89,9 @@ class Proposal:
     """The proposal artifact, relative to the world folder."""
     created_at: str
     decided_at: str | None = None
+    pack: str | None = None
+    """Set when `skill` names a skill of a Skill Pack the world pins, as `<pack>@<version>`: an
+    upstream suggestion for the pack's own repo. Approving it writes nothing to the world."""
 
 
 @dataclass(frozen=True)

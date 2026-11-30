@@ -896,7 +896,12 @@ A stage calling such a package copies the starter (or, when the package also dec
 `node_modules` or `.git`, into a fresh `<stage folder>/build/`, and runs one session there as
 agent `builder` with Bash, Read, Write, Edit, Glob and Grep, the package's system prompt and
 brief, the stage's other inputs and the world's assets by path, the run's gate decisions as
-required reading and the stage's `params.brief` (the operator's). Its params `model` (over the
+required reading and the stage's `params.brief` (the operator's). It loads no skills, but the
+Skill Packs its world pins are its to read and their scripts its to run, never to write: the
+sandbox allows reads of each pinned install's folder (`<data dir>/skill-packs/<pack>/<version>`,
+mounted read-only in the sandbox service, as the shared skills folder is), and the Read, Glob
+and Grep rules allow the same; any other version stays denied with the rest of the data
+directory. Its params `model` (over the
 world's worker model, the Cast), `max_turns` (80) and `minutes` (20) set the session's model and
 limits. It is logged, costed against the run's Budget and stopped by it like any agent; failing
 twice, or running out of time, fails the stage with the builder's last log lines. Then the
@@ -1483,7 +1488,8 @@ proposal is decided.
   `source`, `version` and `run_id`; `GET .../skills/<name>/versions`). The shared folder
   `<data dir>/skills/<name>/SKILL.md` is read by every world: before agents start, each shared
   skill the world has not overridden is linked into the world's folder, so the plugin loads it
-  (ADR 0016) and a world skill of the same name wins. The cast page lists them; a world skill's
+  (ADR 0016) and a world skill of the same name wins. A Skill Pack the world pins comes before
+  both (Skill Packs, below). The cast page lists them; a world skill's
   History lists its versions, and Restore writes an older version's content as the next version
   (`POST /api/worlds/<id>/skills` with note `Restored v<n>.`), so the rollback is in the history too.
 - Promote: the Library's "Make a skill..." turns any note or artifact into a SKILL.md draft
@@ -1503,6 +1509,71 @@ proposal is decided.
 - A child run a workflow stage starts has no Retro of its own, and the parent's Retro reads only
   the parent's verdicts, so a child's send-backs reach no retro yet.
 - `create_app(retro=False)` leaves the Retro stage out; tests that script no retro session use it.
+
+### Skill Packs
+
+A Skill Pack is a pinned release of skills kept outside Kriflow, in a git repo of its own: one or
+more folders each holding `skills/<name>/SKILL.md`, beside whatever shared files the skills cite
+(conventions, lists, scripts). Kriflow installs a release once, a World pins the version it runs,
+and every agent of that World loads the pack's skills from that one install. Kriflow treats the
+tree as opaque: it finds the skill folders and reads nothing else. There is no page for this yet;
+the operator uses `kriflow-skill-packs` in the api container (it calls `/api/skill-packs`, with
+an API token of the whole server from the Tokens page in `KRIFLOW_API_TOKEN`), or the same
+endpoints from a signed-in session.
+
+```sh
+ks() { docker compose exec -e KRIFLOW_API_TOKEN -e KRIFLOW_SKILL_PACK_TOKEN api kriflow-skill-packs "$@"; }
+ks install https://github.com/you/craft v1.2.0   # POST /api/skill-packs {"source", "tag", "name"?, "token"?}
+ks list                                          # GET  /api/skill-packs
+ks pin <world id> craft v1.2.0                   # PUT  /api/skill-packs/craft/pins/<world id> {"version"}
+ks unpin <world id> craft                        # DELETE /api/skill-packs/craft/pins/<world id>
+```
+
+- Install: the source is an https git URL (no credentials in it) or the absolute path of a local
+  repo, and the tag is the release: a branch or a commit is refused. The tree at that tag lands
+  whole and unchanged in `<data dir>/skill-packs/<pack>/<tag>/` (without `.git`), so a skill's
+  relative references to its own files and to the pack's shared files keep working. The pack's
+  name is the repo's unless `--name` gives one. Versions sit side by side and an installed one is
+  never written again: installing it a second time answers 409. Two skills with one name in the
+  pack, or a symlink that leaves the pack (an absolute one too), refuse the install with a 422,
+  and nothing is left behind. git runs with none of the operator's git config, hooks or
+  submodules.
+- A private repo: either set `KRIFLOW_SKILL_PACK_TOKEN` where you run the command (a GitHub
+  access token with read access to the repo, such as `KRIFLOW_SKILL_PACK_TOKEN=$(gh auth token)`
+  on the host, passed through by `-e` above). It travels in the install request's body to git's
+  environment as a basic-auth header for that host only, for that one clone, and is never
+  written to disk, logged or put on a command line. Or clone the repo with your own credentials
+  and install the copy by path, as for a private Connector Package:
+  `docker compose cp craft api:/data/sources/craft`, then `ks install /data/sources/craft v1.2.0`.
+- List answers `installed` (every version with the skills found in it) and `worlds` (each
+  World's `pins`, pack to version, and the names of its own skills a pack `set_aside`). A new
+  World pins nothing. The pin is one of the World's settings (`skill_packs` on
+  `GET /api/worlds/<id>`), changed only by pin and unpin: the settings form does not take it.
+- Pin: refused with 422 when that version is not installed (the answer lists the ones that
+  are), or when another pack the World pins has a skill of the same name. From the next stage on
+  the World's agents load the pack's skills; `GET /api/worlds/<id>/skills` lists them with
+  `source: "pack"` and `pack: "<pack>@<version>"`.
+- Precedence, highest first: a pinned pack's skill, the World's own, a shared one. This is the
+  one place the World does not win, on purpose: the pack is the released craft. A World skill
+  of the same name is set aside, moved to `worlds/<id>/archived-skills/<name>` and listed under
+  `?archived=true` with `set_aside_by`; nothing is lost, and its versions stay.
+- Nothing in a World edits a pack skill. `POST /api/worlds/<id>/skills` for one answers 422, and
+  a Retro that proposes changing one records an upstream suggestion instead: the proposal with
+  its evidence, its `pack` set, shown at the retro gate and in `proposal.md` as a suggestion for
+  the pack's own repo. Approving it writes nothing to the World. A Retro changes the World's own
+  skills as before. A pack skill can still be archived for one World (no stage there loads it).
+- Upgrade: install the new tag, then pin it. Each World moves when you pin it, never by itself,
+  and the old version stays installed for the Worlds still on it. A skill the new version
+  dropped brings back the World's own it had set aside.
+- Unpin: the pack's skills leave the World and every skill it had set aside loads again.
+- Swarm, planner and judge agents may Read the pinned pack's whole folder, so a skill's
+  reference files and the pack's shared files open by path. A Build Session loads no skills
+  but reads the pinned pack's folder and runs its scripts (Build Sessions, below), read-only.
+  A version the World does not pin is readable by neither.
+- A run records the packs its stages loaded as `skill_packs` (pack to version, the World's pins
+  when each such stage started) on `GET /api/runs/<id>`, beside the Connector Package versions
+  its workflow version pins.
+- The shared folder `<data dir>/skills` works as before, for skills with no releases.
 
 ## Eval: baseline against swarm
 
@@ -1588,7 +1659,9 @@ stored there is no sign-in, which is right only on `127.0.0.1`.
   row below it signs the browser out. `GET /api/tokens` lists them without secrets,
   `DELETE /api/tokens/<id>` revokes one at once. A token opens only the MCP server over HTTP,
   `/mcp` (Streamable HTTP, stateless, the same tools as `kriflow-mcp`), sent as
-  `Authorization: Bearer <token>`; the rest of the API refuses it. For Claude Code:
+  `Authorization: Bearer <token>`; the rest of the API refuses it, but for `/api/drain` (the
+  deploy command) and `/api/skill-packs` (the operator's install and pin commands), which a
+  token of the whole server reaches. For Claude Code:
   `claude mcp add --transport http kriflow http://<host>:8000/mcp --header "Authorization: Bearer swm_..."`.
 - Upgrading from basic auth needs no step: the `KRIFLOW_PASSWORD` already in `.env` becomes the
   operator password on the first start, and the browser asks for it once on the new sign-in page

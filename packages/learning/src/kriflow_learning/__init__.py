@@ -2,7 +2,11 @@
 
 Skills are versioned procedures agents load when they match a stage; every version is stored
 with the run that produced it, and the current SKILL.md lives in the world folder (shared skills
-in `<data>/skills`, the world's own winning on conflict). The Retro is the stage after every run:
+in `<data>/skills`, the world's own winning on conflict). A Skill Pack is a pinned release of
+skills kept outside Kriflow, installed once under `<data>/skill-packs`; a world pins a version,
+its skills load before the world's own, and nothing in a world edits or shadows them.
+
+The Retro is the stage after every run:
 a judge-style session over the run's verdicts, send-backs and gate notes and the earlier retros,
 proposing at most one skill change with evidence, plus a workflow change when the same manual
 intervention recurred in three runs. A proposal waits at a gate; approval writes a skill version,
@@ -27,7 +31,8 @@ from kriflow_learning.model import (
     SkillVersion,
     WorkflowSuggestion,
 )
-from kriflow_learning.ports import Ask, Storage
+from kriflow_learning.packs import PackError, SkillPack, SkillPacks
+from kriflow_learning.ports import Ask, MemoryPins, Pins, Storage
 from kriflow_learning.retro import (
     RECURRENCE,
     RETRO_SCHEMA,
@@ -44,7 +49,7 @@ from kriflow_learning.retro import (
     recurrences,
 )
 from kriflow_learning.scorecard import scorecard
-from kriflow_learning.skills import SkillFiles
+from kriflow_learning.skills import PackSkill, SkillFiles
 from kriflow_learning.sqlite import MIGRATIONS, SqliteStorage
 
 __all__ = [
@@ -56,6 +61,10 @@ __all__ = [
     "Ask",
     "Evidence",
     "Learning",
+    "MemoryPins",
+    "PackError",
+    "PackSkill",
+    "Pins",
     "Proposal",
     "Recurrence",
     "Retro",
@@ -63,6 +72,8 @@ __all__ = [
     "Skill",
     "SkillChange",
     "SkillFiles",
+    "SkillPack",
+    "SkillPacks",
     "SkillVersion",
     "SqliteStorage",
     "Storage",
@@ -85,10 +96,53 @@ def _now() -> str:
 
 
 class Learning:
-    def __init__(self, storage: Storage, data_dir: Path) -> None:
+    def __init__(self, storage: Storage, data_dir: Path, pins: Pins | None = None) -> None:
+        """`pins` keeps each world's Skill Pack pins (with the world's settings, which Worlds
+        owns); in memory when left out."""
         self.storage = storage
-        self.files = SkillFiles(data_dir)
+        self.pins = pins or MemoryPins()
+        self.files = SkillFiles(data_dir, self.pins.get)
+        self.packs = self.files.packs
         self.data_dir = data_dir
+
+    # Skill Packs
+
+    def pin_pack(self, world_id: str, pack: str, version: str) -> None:
+        """Pin the world to one installed version of the pack, replacing its pin: its skills
+        load from the next stage on, over the world's own and shared ones of the same names.
+        Raises ValueError, changing nothing, for a version that is not installed or a skill
+        name another pack the world pins already has."""
+        if self.packs.get(pack, version) is None:
+            have = [p.version for p in self.packs.installed() if p.name == pack]
+            raise ValueError(
+                f"{pack} {version} is not installed"
+                + (f" (installed: {', '.join(have)})" if have else "")
+            )
+        pins = {**self.pins.get(world_id), pack: version}
+        names = set(self.packs.skills(pack, version))
+        for other, at in pins.items():
+            if other != pack and (clash := sorted(names & set(self.packs.skills(other, at)))):
+                raise ValueError(f"{', '.join(clash)}: also in the pinned Skill Pack {other}@{at}")
+        self._repin(world_id, pins)
+
+    def unpin_pack(self, world_id: str, pack: str) -> None:
+        """Remove the world's pin of the pack: its skills leave the world, and each of the
+        world's own it had set aside loads again. Raises KeyError when the pack is not pinned."""
+        pins = dict(self.pins.get(world_id))
+        del pins[pack]
+        self._repin(world_id, pins)
+
+    def set_aside(self, world_id: str) -> list[Skill]:
+        """The world's own skills a pinned pack's skill of the same name set aside."""
+        return self.files.list_set_aside(world_id, self.storage.archived(world_id))
+
+    def _repin(self, world_id: str, pins: dict[str, str]) -> None:
+        before = set(self.files.pack_skills(world_id))
+        self.pins.set(world_id, pins)
+        kept = self.storage.archived(world_id)
+        for name in before - set(self.files.pack_skills(world_id)) - set(kept):
+            self.files.restore(world_id, name)  # set aside by a pack skill that is gone now
+        self.sync(world_id)
 
     # Skills
 
@@ -99,7 +153,8 @@ class Learning:
 
     def skills(self, world_id: str, archived: bool = False) -> list[Skill]:
         """Every skill the world's agents load, with the world's version and run for its own;
-        with `archived`, the archived ones too (their `archived_at` set), by name."""
+        with `archived`, also the archived ones (their `archived_at` set) and the world's own a
+        pinned Skill Pack set aside (their `set_aside_by` set), by name."""
         latest = {v.name: v for v in self.storage.versions(world_id)}
         kept = self.storage.archived(world_id)
         listed = self.files.list(world_id, kept)
@@ -108,6 +163,7 @@ class Learning:
                 replace(s, archived_at=kept[s.name])
                 for s in self.files.list_archived(world_id, kept)
             ]
+            listed += self.files.list_set_aside(world_id, kept)
         out = []
         for skill in sorted(listed, key=lambda s: s.name):
             v = latest.get(skill.name) if skill.source == "world" else None
@@ -137,7 +193,8 @@ class Learning:
         event = Event.new("skill.restored", world_id=world_id, payload={"name": name})
         if not self.storage.restore(world_id, name, event):
             raise ValueError(f"{name} is not archived")
-        self.files.restore(world_id, name)
+        if not self.files.pack_of(world_id, name):  # a pack skill's namesake stays set aside
+            self.files.restore(world_id, name)
         self.sync(world_id)
         return self._skill(world_id, name)
 
@@ -151,8 +208,10 @@ class Learning:
         self, world_id: str, name: str, content: str, run_id: str | None = None, note: str = ""
     ) -> Skill:
         """Write the world's skill as its next version (1 for a new one) and make it current.
-        Raises ValueError for a name or content the agents would not load."""
+        Raises ValueError for a name or content the agents would not load, PackSkill (one too)
+        for a skill of a Skill Pack the world pins: nothing is written."""
         check_skill(name, content)
+        self.files.refuse_pack(world_id, name)
         if name in self.storage.archived(world_id):
             self.restore_skill(world_id, name)  # a new version is a decision to load it again
         self._version(world_id, name, content, run_id, note, retired=False)
@@ -162,12 +221,14 @@ class Learning:
     def retire_skill(
         self, world_id: str, name: str, run_id: str | None = None, note: str = ""
     ) -> SkillVersion:
-        """Remove the world's own skill; a shared one of that name applies again."""
+        """Remove the world's own skill; a shared one of that name applies again. Raises
+        PackSkill for a skill of a Skill Pack the world pins."""
+        self.files.refuse_pack(world_id, name)
         if self.files.read(world_id, name) is None:
             raise ValueError(f"the world has no skill named {name}")
         version = self._version(world_id, name, "", run_id, note, retired=True)
         self.files.remove(world_id, name)
-        self.files.sync(world_id)
+        self.sync(world_id)
         return version
 
     def _version(
@@ -195,7 +256,9 @@ class Learning:
         ask: Ask,
     ) -> Proposal | None:
         """Run the retro session over the run's evidence. Returns the proposal it recorded, or
-        None when it proposed nothing. A proposal is also a `proposal.md` artifact of the stage."""
+        None when it proposed nothing. A proposal is also a `proposal.md` artifact of the stage.
+        One against a skill of a Skill Pack the world pins is recorded as an upstream suggestion
+        (its `pack` set), with its evidence: no decision on it writes a world file."""
         run = evidence(events, run_id)
         recurring = recurrences(events, workflow_id) if workflow_id else []
         skills = [(s.name, s.content) for s in self.skills(world_id)]
@@ -213,7 +276,8 @@ class Learning:
         workflow = retro.workflow if recurring else None
         if skill is None and workflow is None:
             return None
-        return self._propose(world_id, run_id, stage_id, skill, workflow)
+        pack = self.files.pack_of(world_id, skill.name) if skill else None
+        return self._propose(world_id, run_id, stage_id, skill, workflow, pack)
 
     @staticmethod
     def _settle(skill: SkillChange | None, names: set[str]) -> SkillChange | None:
@@ -233,6 +297,7 @@ class Learning:
         stage_id: str,
         skill: SkillChange | None,
         workflow: WorkflowSuggestion | None,
+        pack: str | None = None,
     ) -> Proposal:
         folder = self.data_dir / "worlds" / world_id / "runs" / run_id / stage_id / "artifacts"
         folder.mkdir(parents=True, exist_ok=True)
@@ -248,6 +313,7 @@ class Learning:
             "",
             str(path.relative_to(self.data_dir / "worlds" / world_id)),
             _now(),
+            pack=pack,
         )
         front = {
             "type": "skill_proposal",
@@ -258,10 +324,11 @@ class Learning:
             "title": _summary(proposal),
             "skill": skill.name if skill else None,
             "action": skill.action if skill else None,
+            "pack": pack,
         }
         lines = [f"{k}: {json.dumps(v)}" for k, v in front.items() if v is not None]
         path.write_text(
-            "---\n" + "\n".join(lines) + "\n---\n\n" + proposal_markdown(skill, workflow)
+            "---\n" + "\n".join(lines) + "\n---\n\n" + proposal_markdown(skill, workflow, pack)
         )
         event = Event.new(
             "proposal.created",
@@ -284,7 +351,8 @@ class Learning:
         self, proposal_id: str, approve: bool, content: str | None = None, note: str = ""
     ) -> Proposal:
         """Approve the proposal, writing its skill (as edited to `content` when given) as a new
-        version of the world's skills, or reject it with `note` saying why. Raises KeyError for
+        version of the world's skills, or reject it with `note` saying why. An upstream suggestion
+        (a change to a Skill Pack's skill) is only recorded as decided. Raises KeyError for
         an unknown proposal, ValueError when it was decided already or the edited skill is not
         loadable. The run's gate is Runs' to answer."""
         proposal = self.storage.get_proposal(proposal_id)
@@ -293,7 +361,7 @@ class Learning:
         if proposal.status != "pending":
             raise ValueError(f"the proposal was already {proposal.status}")
         note = note.strip()
-        if approve and proposal.skill is not None:
+        if approve and proposal.skill is not None and proposal.pack is None:
             skill = proposal.skill
             if skill.action == "retired":
                 self.retire_skill(proposal.world_id, skill.name, proposal.run_id, note)
@@ -319,7 +387,8 @@ class Learning:
 def _summary(p: Proposal) -> str:
     parts = []
     if p.skill:
-        parts.append(f"{p.skill.action} skill {p.skill.name}: {p.skill.summary}")
+        upstream = f"upstream suggestion for Skill Pack {p.pack}, " if p.pack else ""
+        parts.append(f"{upstream}{p.skill.action} skill {p.skill.name}: {p.skill.summary}")
     if p.workflow:
         parts.append(f"workflow: {p.workflow.summary}")
     return "; ".join(parts) or "nothing proposed"

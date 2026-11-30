@@ -400,3 +400,46 @@ def test_the_run_assistant_reads_which_template_a_build_started_from(
     stages = json.loads(got.text)["stages"]
     assert stages[2]["template"] == recorded and recorded["name"] == "bold"
     assert stages[0]["template"] is None  # a stage that started from no Template
+
+
+def test_a_build_session_reads_the_worlds_pinned_skill_pack_and_no_other_version(
+    running: TestClient, script: Script, tmp_path: Path
+) -> None:
+    """Skill Packs (issue 630): the builder loads no skills, so it reads the pinned pack's
+    files by path, read-only; a version the World does not pin is refused."""
+    from kriflow_learning.fake import pack_repo
+
+    client = running
+    repo = pack_repo(tmp_path / "src" / "craft")
+    w = client.post("/api/worlds", json={"name": "Pages"}).json()["id"]
+    for tag in ("v1", "v2"):
+        assert client.post("/api/skill-packs", json={"source": str(repo), "tag": tag}).is_success
+    assert client.put(f"/api/skill-packs/craft/pins/{w}", json={"version": "v1"}).is_success
+    v1, v2 = tmp_path / "skill-packs/craft/v1", tmp_path / "skill-packs/craft/v2"
+    script.scripts = [
+        [
+            Call("Read", {"file_path": str(v1 / "CONVENTIONS.md")}),
+            Call("Read", {"file_path": str(v1 / "shorts/skills/hooks/references/rules.md")}),
+            Call("Bash", {"command": f"python {v1.resolve()}/scripts/check.py"}),
+            Call("Read", {"file_path": str(v2 / "CONVENTIONS.md")}),
+            Call("Write", {"file_path": str(v1 / "CONVENTIONS.md"), "content": "x"}),
+            Call("Bash", {"command": f"python {v2.resolve()}/scripts/check.py"}),
+            Say("Done."),
+        ]
+    ]
+    assert client.post(f"/api/worlds/{w}/connectors", json=DRAFT).status_code == 201
+    assert client.put(f"/api/worlds/{w}/packages/sketch", json={"version": "1.0.0"}).is_success
+    saved = client.post(f"/api/worlds/{w}/workflows", json={"yaml": FLOW})
+    run = client.post(f"/api/workflows/{saved.json()['workflow_id']}/runs", json={}).json()
+    until(lambda: client.get(f"/api/runs/{run['id']}").json()["status"] in ("done", "failed"))
+    run = client.get(f"/api/runs/{run['id']}").json()
+    assert run["status"] == "done", run
+    assert run["skill_packs"] == {"craft": "v1"}
+    assert [o.is_error for o in script.outcomes] == [False, False, False, True, True, True]
+    (options,) = script.sessions
+    files: Any = dict(options.sandbox or {})["filesystem"]
+    assert str(v1.resolve()) in files["allowRead"]
+    assert not any(
+        str(p).startswith(str(tmp_path.resolve() / "skill-packs")) for p in files["allowWrite"]
+    )
+    assert (v1 / "CONVENTIONS.md").read_text() == "Shots are numbered.\n"

@@ -203,8 +203,10 @@ class SqliteStorage:
         conn.execute(
             "INSERT INTO runs (id, world_id, workflow_id, workflow_version, name, status,"
             " created_at, updated_at, parent_run_id, forked_from_run_id, fork_stage_index,"
-            " promoted_from, budget_usd, baseline, budget_warn_usd)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " promoted_from, budget_usd, baseline, budget_warn_usd, skill_packs)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+            # a Fork keeps what its source's stages loaded: it copies their work
+            " (SELECT skill_packs FROM runs WHERE id = ?))",
             (
                 run.id,
                 run.world_id,
@@ -221,6 +223,7 @@ class SqliteStorage:
                 run.budget_usd,
                 run.baseline,
                 run.budget_warn_usd,
+                forked_from,
             ),
         )
 
@@ -639,6 +642,20 @@ class SqliteStorage:
             conn.execute("COMMIT")
             return saved
 
+    def record_skill_packs(self, run_id: str, packs: dict[str, str]) -> Run | None:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            run = self._read(conn, run_id)
+            if run is not None and (merged := {**run.skill_packs, **packs}) != run.skill_packs:
+                conn.execute(
+                    "UPDATE runs SET skill_packs = ? WHERE id = ?", (json.dumps(merged), run_id)
+                )
+                run = self._read(conn, run_id)
+                assert run is not None
+                append(conn, _updated(run))
+            conn.execute("COMMIT")
+            return run
+
     def queued_run_ids(self) -> list[str]:
         with self._conn() as conn:
             rows = conn.execute("SELECT id FROM runs WHERE status = 'queued' ORDER BY created_at")
@@ -757,6 +774,7 @@ class SqliteStorage:
             forked_by,
             row["budget_warn_usd"],
             archived_at=row["archived_at"],
+            skill_packs=json.loads(row["skill_packs"]) if row["skill_packs"] else {},
         )
 
 

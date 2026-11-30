@@ -63,6 +63,7 @@ from kriflow_api import (
     review_feeds,
     runs,
     save_to_workflow,
+    skill_packs,
     tasks,
     upkeep,
     workflows,
@@ -289,10 +290,26 @@ def internal_url() -> str:
     return settings.setting("INTERNAL_URL") or base_url()
 
 
-def learning_service(root: Path) -> Learning:
-    """Skills (shared ones in `<data_dir>/skills`, a world's own in its folder), retro
-    proposals and the scorecard."""
-    return Learning(LearningStorage(migrated_db(root)), root)
+class WorldPins:
+    """A world's Skill Pack pins, kept with its settings (Worlds), as Learning reads and sets
+    them."""
+
+    def __init__(self, worlds: Worlds) -> None:
+        self.worlds = worlds
+
+    def get(self, world_id: str) -> Mapping[str, str]:
+        world = self.worlds.get(world_id)
+        return world.skill_packs if world else {}
+
+    def set(self, world_id: str, pins: dict[str, str]) -> None:
+        self.worlds.configure(world_id, {"skill_packs": pins})
+
+
+def learning_service(root: Path, worlds: Worlds | None = None) -> Learning:
+    """Skills (shared ones in `<data_dir>/skills`, a world's own in its folder, the Skill Packs
+    in `<data_dir>/skill-packs` that `worlds` pin), retro proposals and the scorecard."""
+    pins = WorldPins(worlds) if worlds else None
+    return Learning(LearningStorage(migrated_db(root)), root, pins)
 
 
 def notification_service(root: Path) -> Notifications:
@@ -627,7 +644,14 @@ def create_app(
             g.stage_id if (g := open_gate(run_id)) and g.stage_index == index else None
         ),
     )
-    learning_svc = learning_service(root)
+    learning_svc = learning_service(root, world_svc)
+
+    def load_skills(run: Run) -> None:
+        """Before a stage's agents start: the world's skills folder as it should load (shared
+        skills and pinned Skill Packs linked in), and the pack versions recorded on the run."""
+        learning_svc.sync(run.world_id)
+        if packs := dict(learning_svc.pins.get(run.world_id)):
+            runner.record_skill_packs(run.id, packs)
 
     def builder_session(run_id: str, stage_id: str) -> str | None:
         """The session the stage's builder last ran, if any."""
@@ -730,6 +754,7 @@ def create_app(
                 guide = (adder or package).manifest["templates"].get("guide", "")
             inputs = [Path(p) for p in [first, *others] if p]
             world = world_svc.get(run.world_id)
+            load_skills(run)  # the pinned Skill Packs' links are what the sandbox reads below
             cache, store = root / "npm-cache", root / "pnpm-store"
             for made_here in (store, build.PNPM_LOCKS):
                 made_here.mkdir(mode=0o700, exist_ok=True)
@@ -962,7 +987,7 @@ def create_app(
 
     def run_swarm(run: Run, stage_id: str, stage: StageDef) -> None:
         folder = world_svc.folder(run.world_id)
-        learning_svc.sync(run.world_id)  # shared skills the world lacks load from its folder
+        load_skills(run)  # shared and pack skills the world lacks load from its folder
         cause = run.visit_cause(stage.name)  # an older send-back's note no longer applies
         note = cause.note if cause else ""
         # The Cast as it stands when the stage starts: an edit reaches every later stage.
@@ -1043,7 +1068,7 @@ def create_app(
             except Stopped as exc:
                 raise OverBudget(str(exc)) from exc
 
-        learning_svc.sync(run.world_id)
+        load_skills(run)
         events = world_svc.events_after(run.world_id)
         made = learning_svc.retro(
             run.world_id, run.id, stage_id, run.workflow_id, yaml, events, ask
@@ -1331,6 +1356,7 @@ def create_app(
     app.include_router(
         learning.router(learning_svc, world_svc, workflow_svc, runner, world_svc.events_after)
     )
+    app.include_router(skill_packs.router(learning_svc, world_svc))
     # Sessions someone waits on wait for the network only briefly, then say it is down.
     asked = Patient(swarm.runtime, replace(swarm.network, first=5, most=30, limit=ASKED))
     app.include_router(evals.router(world_svc, memory, asked))

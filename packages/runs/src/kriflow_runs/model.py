@@ -320,6 +320,10 @@ class Run:
     archived_at: str | None = None
     """When the finished run (with its family) was archived: left out of the runs list, still
     served by id. None while shown."""
+    skill_packs: dict[str, str] = field(default_factory=dict)
+    """The Skill Packs the run's stages loaded, pack name to version: the world's pins as they
+    stood when each stage that loads skills started (the latest, had a pin moved mid-run). The
+    connector package versions are the workflow version's."""
 
     def send_back_note(self, stage_name: str) -> str:
         """The note of the send-back, Rerun or Follow-up that caused this visit, when it named
