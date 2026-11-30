@@ -2,6 +2,7 @@
 tag, versions side by side, a World's pin, precedence over the World's own and shared skills,
 set-aside and restore, the refused write and the Retro's upstream suggestion."""
 
+import json
 import os
 from pathlib import Path
 
@@ -496,6 +497,8 @@ def test_brief_lines_state_where_the_pack_is_and_which_lent_connector_fills_whic
     learning: Learning, tmp_path: Path, repo: Path
 ) -> None:
     put(repo, {"tools/list.yaml": "requests:\n  - name: render\n  - name: voice\n"})
+    keyed = {"skills": ["hooks"], "orders": [{"name": "render"}, {"name": "cut"}], "kind": "x"}
+    put(repo, {"tools/keyed.json": json.dumps(keyed)})
     release(repo, "v3")
     learning.packs.install(str(repo), "v1")
     learning.packs.install(str(repo), "v3")
@@ -530,6 +533,18 @@ def test_brief_lines_state_where_the_pack_is_and_which_lent_connector_fills_whic
     assert learning.brief_lines(WORLD, ["tts", "sketch"])[1:] == [
         filled,
         "Its request voice is filled by the connector tts.",
+    ]
+
+    # A list under a key of its own is named with the file; no other key is guessed at.
+    with pytest.raises(ValueError, match=r"no request named cut \(its list has: none\)"):
+        learning.set_requests(WORLD, "craft", "tools/keyed.json", {"cut": "editor"})
+    for bad in ("tools/keyed.json#nope", "tools/keyed.json#kind", "tools/list.yaml#orders"):
+        with pytest.raises(ValueError, match=f"no list of requests at {bad}"):
+            learning.set_requests(WORLD, "craft", bad, {})
+    learning.set_requests(WORLD, "craft", "tools/keyed.json#orders", {"cut": "editor"})
+    assert learning.requests(WORLD)["craft"]["file"] == "tools/keyed.json#orders"
+    assert learning.brief_lines(WORLD, ["editor"])[1:] == [
+        "Its request cut is filled by the connector editor."
     ]
     learning.unpin_pack(WORLD, "craft")
     assert learning.brief_lines(WORLD, ["sketch"]) == [] and learning.requests(WORLD) == {}

@@ -1621,7 +1621,9 @@ ks suggestions                                   # GET  /api/skill-packs/suggest
 - Requests: a pack may ship a machine-readable list of the requests its skills make of tools,
   a JSON or YAML file anywhere in its tree. Kriflow reads it as data and only for the ids: the
   list is the document itself or, in a mapping, its `requests`, and a request is a string or an
-  object whose `id`, `name` or `request` is one. `ks requests <world id> <pack> <file>
+  object whose `id`, `name` or `request` is one. A list under another top-level key is named
+  with the file, `<file>#<key>` (`tools/list.json#orders`): that key is then the only one read,
+  and it must hold a list. `ks requests <world id> <pack> <file>
   <request>=<connector> ...` sets the World's request table for a pack it pins: where that list
   is in the install, and which connector fills which request in this World, replaced whole
   (422 when the World does not pin the pack, the pinned version has no such file, or the list

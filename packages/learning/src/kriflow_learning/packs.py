@@ -109,7 +109,8 @@ def find_skills(tree: Path) -> dict[str, list[Path]]:
 def request_ids(listed: object) -> list[str]:
     """The request ids in a pack's machine-readable list, read as data and nothing more: the
     list is the document itself or, in a mapping, its `requests`, and a request is a string or
-    a mapping whose `id`, `name` or `request` is one. Any other list in the file is not read."""
+    a mapping whose `id`, `name` or `request` is one. Any other list in the file is not read
+    (a list under another key is named by the table: `SkillPacks.requests`)."""
     if isinstance(listed, dict):
         listed = listed.get("requests")
     found = []
@@ -247,15 +248,22 @@ class SkillPacks:
     def requests(self, name: str, version: str, file: str) -> list[str] | None:
         """The request ids the version's machine-readable list `file` (JSON or YAML, a path in
         the install) names; None when the version or the file is not there, leaves the install
-        or does not parse."""
+        or does not parse. `file` may end in `#<key>`: the list is then the document's top-level
+        `<key>` and nothing else, and None when the document has no list there."""
+        file, _, key = file.partition("#")
         folder = self.folder(name, version).resolve()
         path = (folder / file).resolve()
         if not (path.is_relative_to(folder) and path.is_file()):
             return None
         try:
-            return request_ids(yaml.safe_load(path.read_text()))
+            listed = yaml.safe_load(path.read_text())
         except (OSError, ValueError, yaml.YAMLError):
             return None
+        if key:
+            listed = listed.get(key) if isinstance(listed, dict) else None
+            if not isinstance(listed, list):
+                return None
+        return request_ids(listed)
 
     def installed(self) -> list[SkillPack]:
         """Every installed version, by pack and version. No packs folder yet means none."""

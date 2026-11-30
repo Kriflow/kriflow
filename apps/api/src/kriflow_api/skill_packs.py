@@ -45,7 +45,8 @@ class Pin(BaseModel):
 class RequestTable(BaseModel):
     file: str = Field(min_length=1, max_length=200)
     """The pack's machine-readable list of the requests its skills make: a JSON or YAML file,
-    as a path in the install."""
+    as a path in the install, with `#<key>` after it when the list is the document's top-level
+    `<key>` and not its `requests`."""
     fills: dict[str, str] = Field(default_factory=dict, max_length=200)
     """Request id to the name of the connector that fills it in this World, replaced whole."""
 
@@ -214,7 +215,11 @@ def main(argv: list[str] | None = None) -> None:
     table = actions.add_parser("requests", help="which connector fills which request in a World")
     table.add_argument("world", help="the World's id (see list)")
     table.add_argument("pack")
-    table.add_argument("file", help="the pack's list of requests, a path in the install")
+    table.add_argument(
+        "file",
+        help="the pack's list of requests, a path in the install; path#key when the list is"
+        " under that top-level key",
+    )
     table.add_argument("fills", nargs="*", metavar="request=connector")
     for name in ("pin", "unpin"):
         action = actions.add_parser(name)
