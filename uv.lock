@@ -860,10 +860,14 @@ version = "0.1.0"
 source = { editable = "packages/learning" }
 dependencies = [
     { name = "kriflow-kernel" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "kriflow-kernel", editable = "packages/kernel" }]
+requires-dist = [
+    { name = "kriflow-kernel", editable = "packages/kernel" },
+    { name = "pyyaml", specifier = ">=6.0" },
+]
 
 [[package]]
 name = "kriflow-memory"

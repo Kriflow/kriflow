@@ -3,9 +3,9 @@
 Each world owns a folder under `<data_dir>/worlds/<id>` (files are memory, ADR 0001), with an
 empty `assets/` for the operator's reusable files, and a row plus an event stream in SQLite
 (state). Deleting a world removes both. Its settings (monthly budget, run cap, retention, agent
-count, models, skin, Skill Pack pins) and the edits to its Cast live on the row and in
-`cast_edits`; every change is an event on the world's stream. Sprite packs, the art skins draw
-the cast with, are installed once per install (`packs`).
+count, models, skin, Skill Pack pins and the request table that goes with them) and the edits to
+its Cast live on the row and in `cast_edits`; every change is an event on the world's stream.
+Sprite packs, the art skins draw the cast with, are installed once per install (`packs`).
 """
 
 import re
@@ -82,6 +82,22 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _is_requests(entry: tuple[Any, Any]) -> bool:
+    """One pack's entry of a world's request table: where the pack's list of requests is, and
+    which connector fills which request id."""
+    pack, table = entry
+    if not (isinstance(pack, str) and PIN.fullmatch(pack) and isinstance(table, dict)):
+        return False
+    file, fills = table.get("file"), table.get("fills")
+    return (
+        set(table) == {"file", "fills"}
+        and isinstance(file, str)
+        and 0 < len(file) <= 200
+        and isinstance(fills, dict)
+        and all(isinstance(v, str) and PIN.fullmatch(v) for kv in fills.items() for v in kv)
+    )
+
+
 def check_settings(changes: dict[str, Any]) -> None:
     """Raise ValueError for a setting outside its range."""
     for key, value in changes.items():
@@ -108,6 +124,12 @@ def check_settings(changes: dict[str, Any]) -> None:
                 and all(isinstance(v, str) and PIN.fullmatch(v) for kv in value.items() for v in kv)
             ):
                 raise ValueError("skill pack pins are pack names to versions, each one plain word")
+        elif key == "skill_pack_requests":
+            if not (isinstance(value, dict) and all(map(_is_requests, value.items()))):
+                raise ValueError(
+                    "the request table is pack names to {file, fills}, fills being request ids"
+                    " to connector names"
+                )
         elif key in MODELS:
             if value is not None and not (isinstance(value, str) and MODEL_ID.fullmatch(value)):
                 raise ValueError(f"a model is a model id such as claude-opus-5-5, got {value!r}")
@@ -188,8 +210,9 @@ class Worlds:
 
     def configure(self, world_id: str, changes: dict[str, Any]) -> World | None:
         """Change the given settings (`name`, `monthly_budget_usd`, `run_cap`, `retention_days`,
-        `agent_count`, `model`, the per-role `<role>_model`, and `skin` and `skill_packs`, each
-        replaced whole; Learning is who sets `skill_packs`, after checking the pin). Raises
+        `agent_count`, `model`, the per-role `<role>_model`, and `skin`, `skill_packs` and
+        `skill_pack_requests`, each replaced whole; Learning is who sets the last two, after
+        checking them against the installs). Raises
         ValueError for a value out of range; None for an unknown world. Shrinking the cast drops
         the looks of the agents it leaves out of the skin."""
         if isinstance(changes.get("name"), str):

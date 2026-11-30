@@ -1,4 +1,4 @@
-"""A tiny made-up Skill Pack as a git repo with two tags, for tests: a plugin folder with two
+"""A tiny made-up Skill Pack as a git repo with two tags, for tests: a folder with two
 skills and a reference file, and the pack's shared files beside it."""
 
 import subprocess

@@ -33,6 +33,18 @@ MODEL_CREDENTIALS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]
 WRITES = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path"}
 READS = {"Read": "file_path", "Glob": "path", "Grep": "path"}
 _ENV = re.compile(r"(?<![\w.-])\.env(?![\w.-])")
+_CLIMBS = "\0"
+"""Left in a Bash command where a path starting at a readable folder climbs out of it."""
+
+
+def _seen(match: re.Match[str]) -> str:
+    """A readable folder named in a Bash command, with the rest of its path: gone from the
+    text the tripwire reads on, unless `..` takes the path out of the folder again."""
+    rest = match.group(1)
+    inside = os.path.normpath("in" + rest).split("/")[0] == "in"
+    return rest if inside else _CLIMBS
+
+
 SKILLS = "skills"
 """The data folder's shared skills, which a world's skills folder links into."""
 PACKS = "skill-packs"
@@ -67,20 +79,19 @@ def readable(build: Path, world_folder: Path) -> list[Path]:
 
 
 def packs(world_folder: Path, data_dir: Path) -> list[Path]:
-    """The installs of the Skill Packs the world pins, read off its skills folder: Learning
-    links each pinned pack skill there, into `<data>/skill-packs/<pack>/<version>/`, and a pack
-    is pinned exactly while such a link exists. The whole install is the answer, so a skill's
-    reference files and the pack's shared files and scripts come with it. Resolved, and only a
-    link into a version's folder counts; no packs folder or no skills folder gives none."""
+    """The installs of the Skill Packs the world pins, read off its `skill-packs` folder:
+    Learning leaves one marker link per pinned pack there, to `<data>/skill-packs/<pack>/
+    <version>/`, whichever of the pack's skills the world loads. The whole install is the answer,
+    so a skill's reference files and the pack's shared files and scripts come with it. Resolved,
+    and only a link to a version's folder itself counts; no packs folder or no marker gives
+    none."""
     root = (data_dir / PACKS).resolve()
-    skills = world_folder / SKILLS
+    marks = world_folder / PACKS
     found = set()
-    for link in skills.iterdir() if skills.is_dir() else ():
+    for link in marks.iterdir() if marks.is_dir() else ():
         target = link.resolve()
-        if link.is_symlink() and target.is_relative_to(root):
-            parts = target.relative_to(root).parts
-            if len(parts) > 2 and target.is_dir():
-                found.add(root / parts[0] / parts[1])
+        if link.is_symlink() and target.is_dir() and target.parent.parent == root:
+            found.add(target)
     return sorted(found)
 
 
@@ -178,8 +189,13 @@ def refusal(
         if input.get("dangerouslyDisableSandbox"):
             return "Bash runs only inside the sandbox."
         command = str(input.get("command") or "")
-        for folder in (build, world_folder, *pinned):  # inside the data directory, but readable
-            command = command.replace(str(folder), "")
+        # Inside the data directory, but readable. A folder is named only where its name ends:
+        # `v1` is not in `v1.1` or `v10`, nor this world's folder in a longer-named sibling's.
+        for folder in (build, world_folder, *pinned):
+            named = re.escape(str(folder)) + r"""(?![\w.+-])([^\s'"]*)"""
+            command = re.sub(named, _seen, command)
+        if _CLIMBS in command:
+            return "Bash may not climb out of a readable folder with `..`."
         names = {str(data_dir)}
         if data_dir.is_relative_to(Path.home()):
             names.add(f"~/{data_dir.relative_to(Path.home())}")
@@ -208,10 +224,11 @@ def prompt(
     decisions: list[str],
     inputs: Sequence[Path] = (),
     assets: Sequence[Path | str] = (),
+    packs: Sequence[str] = (),
 ) -> str:
     """The package's `task` for this stage, then what the core adds to every Build Session:
-    the stage's other input files, the world's assets, the run's decisions and the operator's
-    `brief`."""
+    the stage's other input files, the world's assets, the run's decisions, `packs` (lines
+    generated about the Skill Packs the world pins, given whole) and the operator's `brief`."""
     lines = [
         task,
         f"The stage's other inputs, also yours to read: {', '.join(map(str, inputs))}."
@@ -222,6 +239,7 @@ def prompt(
         if assets
         else "",
         *decisions,
+        *packs,
         f"The operator's brief: {brief}" if brief else "",
     ]
     return "\n".join(line for line in lines if line)

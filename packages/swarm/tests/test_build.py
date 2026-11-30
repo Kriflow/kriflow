@@ -426,9 +426,9 @@ def test_a_build_that_loses_the_network_waits_and_continues_its_session(
 
 
 def pinned_pack(data: Path, world: Path) -> tuple[Path, Path]:
-    """Two installed versions of a Skill Pack, the world's skills folder linking v1's skill as
-    Learning's sync does: v1 is pinned, v2 only installed."""
-    for version in ("v1", "v2"):
+    """Installed versions of a Skill Pack, the world's `skill-packs` folder linking v1 as
+    Learning's sync does for a pin: v1 is pinned, the others only installed."""
+    for version in ("v1", "v2", "v1.1", "v10"):
         pack = data / "skill-packs/craft" / version
         (pack / "shorts/skills/hooks/references").mkdir(parents=True)
         (pack / "shorts/skills/hooks/SKILL.md").write_text("---\nname: hooks\n---\n")
@@ -439,6 +439,8 @@ def pinned_pack(data: Path, world: Path) -> tuple[Path, Path]:
     (world / "skills").mkdir(parents=True, exist_ok=True)
     v1 = data / "skill-packs/craft/v1"
     (world / "skills/hooks").symlink_to(v1 / "shorts/skills/hooks", target_is_directory=True)
+    (world / "skill-packs").mkdir()
+    (world / "skill-packs/craft").symlink_to(v1, target_is_directory=True)
     return v1, data / "skill-packs/craft/v2"
 
 
@@ -462,8 +464,12 @@ def test_a_build_reads_the_pinned_skill_pack_and_runs_its_scripts_and_writes_not
         ("Glob", {"pattern": "**/*.md", "path": str(v1)}),
         ("Grep", {"pattern": "ok", "path": str(v1 / "scripts")}),
         ("Bash", {"command": f"python {v1.resolve()}/scripts/check.py"}),
+        ("Bash", {"command": f"ls {v1.resolve()}"}),
+        ("Bash", {"command": f'cat "{v1.resolve()}/CONVENTIONS.md" | head'}),
+        ("Bash", {"command": f"ls {folder.resolve()}/src/../public"}),  # stays in the folder
     ]:
         assert not refused(tool, input), (tool, input)
+    sibling = tmp_path.resolve() / "worlds/w2"
     for tool, input in [
         ("Write", {"file_path": str(v1 / "CONVENTIONS.md"), "content": "x"}),
         ("Edit", {"file_path": str(world / "skills/hooks/SKILL.md")}),
@@ -471,6 +477,14 @@ def test_a_build_reads_the_pinned_skill_pack_and_runs_its_scripts_and_writes_not
         ("Grep", {"pattern": "x", "path": str(tmp_path / "skill-packs")}),
         ("Bash", {"command": f"python {v2.resolve()}/scripts/check.py"}),
         ("Bash", {"command": f"ls {tmp_path.resolve()}/skill-packs"}),
+        # A sibling whose name starts with the pinned one, and a hop out of a readable folder.
+        ("Bash", {"command": f"cat {v1.resolve()}.1/CONVENTIONS.md"}),
+        ("Bash", {"command": f"cat {v1.resolve()}0/CONVENTIONS.md"}),
+        ("Bash", {"command": f"cat {v1.resolve()}/../v1.1/CONVENTIONS.md"}),
+        ("Bash", {"command": f"cat '{v1.resolve()}/scripts/../../v2/CONVENTIONS.md'"}),
+        ("Bash", {"command": f"cat {v1.resolve()}/.."}),
+        ("Bash", {"command": f"ls {sibling}"}),  # another world, named as this one and more
+        ("Bash", {"command": f"ls {world.resolve()}/../w2"}),
     ]:
         assert refused(tool, input), (tool, input)
 
@@ -480,10 +494,29 @@ def test_a_build_reads_the_pinned_skill_pack_and_runs_its_scripts_and_writes_not
     assert not any(v1.resolve().is_relative_to(p) for p in rules["allowWrite"])  # read-only
     assert rules["denyRead"] == [str(tmp_path.resolve())]
 
-    # A link that points at the packs folder, a pack or anywhere else names no install.
+    # The pin is the marker link alone: with none of the pack's skills linked in it is readable
+    # still, and a skill link into another version makes nothing readable.
     (world / "skills/hooks").unlink()
-    (world / "skills/all").symlink_to(tmp_path / "skill-packs", target_is_directory=True)
-    (world / "skills/pack").symlink_to(tmp_path / "skill-packs/craft", target_is_directory=True)
-    (world / "skills/out").symlink_to(tmp_path, target_is_directory=True)
+    (world / "skills/cuts").symlink_to(v2 / "shorts/skills/hooks", target_is_directory=True)
+    assert build.packs(world, tmp_path) == [v1.resolve()]
+    assert refused("Read", {"file_path": str(v2 / "CONVENTIONS.md")})
+
+    # A marker that points at the packs folder, a pack, into an install or anywhere else names
+    # no install.
+    marks = world / "skill-packs"
+    (marks / "craft").unlink()
+    (marks / "all").symlink_to(tmp_path / "skill-packs", target_is_directory=True)
+    (marks / "pack").symlink_to(tmp_path / "skill-packs/craft", target_is_directory=True)
+    (marks / "deep").symlink_to(v1 / "scripts", target_is_directory=True)
+    (marks / "out").symlink_to(tmp_path, target_is_directory=True)
     assert build.packs(world, tmp_path) == []
     assert refused("Read", {"file_path": str(v1 / "CONVENTIONS.md")})  # unpinned: not readable
+
+
+def test_the_pack_lines_are_in_the_brief_and_a_build_without_any_has_none(
+    board: SqliteStorage, data: Path
+) -> None:
+    lines = ["The Skill Pack craft v1 is at /x.", "Its request render is filled by sketch."]
+    assert "Skill Pack" not in _scripted(board, data, [Say("Done.")]).prompts[0]
+    sdk = _scripted(board, data, [Say("Done.")], packs=lines)
+    assert "\n".join(lines) + "\nThe operator's brief: Make it loud." in sdk.prompts[0]

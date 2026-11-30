@@ -89,6 +89,15 @@ def test_two_skills_with_one_name_or_a_link_out_of_the_pack_refuse_the_install(
     learning.packs.install(str(repo), "v6")
     assert (tmp_path / "skill-packs/craft/v6/shorts/CONVENTIONS.md").read_text().startswith("Shots")
     assert [p.version for p in learning.packs.installed()] == ["v6"]
+    # A link into a sibling version is a link out, whatever folder the install passes through on
+    # its way: it is checked under the name it will live under, so it resolves as it will there.
+    for tag, sibling in (("v7", "tree"), ("v8", "v6")):
+        (repo / "peek").unlink(missing_ok=True)
+        os.symlink(f"../{sibling}/CONVENTIONS.md", repo / "peek")
+        release(repo, tag)
+        with pytest.raises(PackError, match="peek is a link out of the pack"):
+            learning.packs.install(str(repo), tag)
+    assert [p.version for p in learning.packs.installed()] == ["v6"]
 
 
 def test_a_private_repo_token_reaches_git_by_its_environment_only(tmp_path: Path) -> None:
@@ -295,6 +304,204 @@ def test_a_pin_whose_install_is_gone_loads_nothing_and_breaks_nothing(
     write_shared(tmp_path, "cite", SHARED)
     learning.packs.install(str(repo), "v1")
     learning.pin_pack(WORLD, "craft", "v1")
+    learning.write_skill(WORLD, "cite", SHARED.replace("Name", "Quote"))
+    learning.archive_skill(WORLD, "cite")
     shutil.rmtree(tmp_path / "skill-packs")
-    assert loaded(learning) == [("cite", "shared", None)]
+    assert loaded(learning) == []
     assert SkillPacks(tmp_path).installed() == []
+    assert [s.name for s in learning.skills(WORLD, archived=True)] == ["cite"]  # stays archived
+
+
+def test_a_set_aside_skill_loads_again_when_the_install_vanishes_and_is_never_lost(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    import shutil
+
+    world = tmp_path / "worlds" / WORLD
+    learning.write_skill(WORLD, "hooks", OWN)
+    learning.packs.install(str(repo), "v1")
+    learning.pin_pack(WORLD, "craft", "v1")
+    assert (world / "archived-skills/hooks/SKILL.md").read_text() == OWN
+    shutil.rmtree(tmp_path / "skill-packs/craft/v1")  # by hand, behind Kriflow's back
+    assert loaded(learning) == [("hooks", "world", None)]  # no pack skill of its name: it loads
+    assert (world / "skills/hooks/SKILL.md").read_text() == OWN
+    assert not (world / "archived-skills/hooks").exists()
+    learning.write_skill(WORLD, "hooks", OWN + "More.\n")  # and is the World's to write again
+    learning.unpin_pack(WORLD, "craft")
+    assert loaded(learning) == [("hooks", "world", None)]
+    assert [s.name for s in learning.skills(WORLD, archived=True)] == ["hooks"]  # one copy
+
+
+def test_a_second_folder_of_a_set_aside_name_never_replaces_the_copy_kept(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    world = tmp_path / "worlds" / WORLD
+    learning.write_skill(WORLD, "hooks", OWN)
+    learning.packs.install(str(repo), "v1")
+    learning.pin_pack(WORLD, "craft", "v1")
+    for text in ("first by hand", "second by hand"):
+        (world / "skills/hooks").unlink()
+        (world / "skills/hooks").mkdir()
+        (world / "skills/hooks/SKILL.md").write_text(text)
+        assert ("hooks", "pack", "craft@v1") in loaded(learning)
+    kept = world / "archived-skills"
+    assert (kept / "hooks/SKILL.md").read_text() == OWN  # the original, untouched
+    assert (kept / "hooks.1/SKILL.md").read_text() == "first by hand"
+    assert (kept / "hooks.2/SKILL.md").read_text() == "second by hand"
+    learning.unpin_pack(WORLD, "craft")
+    assert (world / "skills/hooks/SKILL.md").read_text() == OWN  # the original is what returns
+    assert (kept / "hooks.1").is_dir() and (kept / "hooks.2").is_dir()  # kept, never loaded
+    assert loaded(learning) == [("hooks", "world", None)]
+
+
+def test_a_link_into_an_unpinned_version_however_spelled_does_not_survive_the_sync(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    world = tmp_path / "worlds" / WORLD
+    learning.packs.install(str(repo), "v1")
+    learning.packs.install(str(repo), "v2")
+    learning.pin_pack(WORLD, "craft", "v1")
+    os.symlink("../../../skill-packs/craft/v2/edit/skills/cuts", world / "skills/cuts")
+    os.symlink("../../../skill-packs/craft/v2/shorts/skills/hooks", world / "skills/sneak")
+    (tmp_path / "elsewhere/mine").mkdir(parents=True)
+    (tmp_path / "elsewhere/mine/SKILL.md").write_text(CUTS)
+    os.symlink(tmp_path / "elsewhere/mine", world / "skills/mine")
+    assert loaded(learning) == [
+        ("hooks", "pack", "craft@v1"),
+        ("mine", "shared", None),  # a link someone made by hand, to somewhere else, stays
+        ("pacing", "pack", "craft@v1"),
+    ]
+    assert not (world / "skills/cuts").is_symlink() and not (world / "skills/sneak").is_symlink()
+
+
+def test_each_pinned_pack_has_one_marker_link_whatever_skills_the_world_loads(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    marks = tmp_path / "worlds" / WORLD / "skill-packs"
+    learning.packs.install(str(repo), "v1")
+    learning.packs.install(str(repo), "v2")
+    learning.sync(WORLD)
+    assert not marks.exists()  # no pin, no folder
+    learning.pin_pack(WORLD, "craft", "v1")
+    learning.archive_skill(WORLD, "hooks")
+    learning.archive_skill(WORLD, "pacing")
+    assert loaded(learning) == []  # none of its skills is linked in, and it is pinned still
+    v1, v2 = (tmp_path / "skill-packs/craft" / v for v in ("v1", "v2"))
+    assert [(m.name, m.resolve()) for m in marks.iterdir()] == [("craft", v1.resolve())]
+    learning.pin_pack(WORLD, "craft", "v2")
+    assert (marks / "craft").resolve() == v2.resolve()
+    os.symlink(v1, marks / "old")  # by hand: the pins are what the sync keeps
+    learning.unpin_pack(WORLD, "craft")
+    assert list(marks.iterdir()) == []
+
+
+def test_an_install_records_the_tags_commit_and_a_moved_tag_is_said_plainly(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    packs = learning.packs
+    commit = git(repo, "rev-parse", "v1^{commit}")
+    assert packs.install(str(repo), "v1").commit == commit
+    assert [(p.version, p.commit) for p in packs.installed()] == [("v1", commit)]
+    kept = sorted(p.name for p in (tmp_path / "skill-packs/craft/v1").iterdir())
+    assert kept == ["CONVENTIONS.md", "requests.json", "scripts", "shorts"]  # the tree unchanged
+    with pytest.raises(PackError, match=rf"already installed, at commit {commit[:12]}, where"):
+        packs.install(str(repo), "v1")
+    git(repo, "tag", "--force", "-a", "-m", "moved", "v1", "v2")  # annotated: peeled to a commit
+    moved = git(repo, "rev-parse", "v2^{commit}")
+    with pytest.raises(PackError) as said:
+        packs.install(str(repo), "v1")
+    text = str(said.value)
+    assert "already installed" in text and commit[:12] in text and moved[:12] in text
+    assert "the tag was moved" in text and "uninstall" in text
+    assert packs.get("craft", "v1").commit == commit  # type: ignore[union-attr]
+
+
+def test_uninstall_removes_one_version_and_is_refused_while_a_world_pins_it(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    learning.packs.install(str(repo), "v1")
+    learning.packs.install(str(repo), "v2")
+    learning.pin_pack(WORLD, "craft", "v1")
+    with pytest.raises(ValueError, match=rf"craft v1 is pinned by {WORLD}"):
+        learning.uninstall_pack("craft", "v1")
+    assert (tmp_path / "skill-packs/craft/v1/CONVENTIONS.md").is_file()
+    with pytest.raises(KeyError):
+        learning.uninstall_pack("craft", "v9")
+    assert learning.uninstall_pack("craft", "v2").version == "v2"
+    assert [p.version for p in learning.packs.installed()] == ["v1"]
+    assert sorted(p.name for p in (tmp_path / "skill-packs/craft").iterdir()) == [".v1.json", "v1"]
+    learning.unpin_pack(WORLD, "craft")
+    learning.uninstall_pack("craft", "v1")
+    assert learning.packs.installed() == [] and not (tmp_path / "skill-packs/craft").exists()
+    learning.packs.install(str(repo), "v1")  # a version uninstalled installs again
+
+
+def test_a_proposal_made_before_the_pin_is_approved_as_an_upstream_suggestion(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    learning.write_skill(WORLD, "hooks", OWN)
+    events = [run_event("run_1", [sent_back("Hook sooner.")])]
+    change = {
+        "skill": {
+            "action": "changed",
+            "name": "hooks",
+            "content": OWN.replace("An old", "A newer"),
+            "summary": "Hook sooner",
+            "evidence": ["review: sent back with the note: Hook sooner."],
+        }
+    }
+    made = learning.retro(WORLD, "run_1", "stage_r", "wf_1", None, events, FakeAsk(change))
+    assert made is not None and made.pack is None
+    assert learning.suggestions() == []
+    learning.packs.install(str(repo), "v1")
+    learning.pin_pack(WORLD, "craft", "v1")
+    decided = learning.decide(made.id, approve=True)
+    assert (decided.status, decided.pack) == ("approved", "craft@v1")
+    assert [v.number for v in learning.versions(WORLD, "hooks")] == [1]  # no World version
+    assert (tmp_path / "worlds" / WORLD / "archived-skills/hooks/SKILL.md").read_text() == OWN
+    assert learning.suggestions() == [decided]  # the whole server's, for the pack's repo
+    again = learning.retro(WORLD, "run_2", "stage_r", "wf_1", None, events, FakeAsk(change))
+    assert again is not None and again.pack == "craft@v1"
+    learning.decide(again.id, approve=False, note="No.")
+    assert learning.suggestions() == [decided]  # a rejected one is not taken upstream
+
+
+def test_brief_lines_state_where_the_pack_is_and_which_lent_connector_fills_which_request(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    put(repo, {"tools/list.yaml": "requests:\n  - name: render\n  - name: voice\n"})
+    release(repo, "v3")
+    learning.packs.install(str(repo), "v1")
+    learning.packs.install(str(repo), "v3")
+    assert learning.brief_lines(WORLD, ["sketch"]) == []  # no pin, no lines
+    with pytest.raises(ValueError, match="does not pin craft"):
+        learning.set_requests(WORLD, "craft", "requests.json", {"render": "sketch"})
+    learning.pin_pack(WORLD, "craft", "v1")
+    v1 = (tmp_path / "skill-packs/craft/v1").resolve()
+    where = f"The Skill Pack craft v1 is at {v1}: yours to read, its scripts yours to run."
+    assert learning.brief_lines(WORLD, ["sketch"]) == [where]  # no table yet: only the path
+    with pytest.raises(ValueError, match=r"no request named voice.*render"):
+        learning.set_requests(WORLD, "craft", "requests.json", {"voice": "tts"})
+    with pytest.raises(ValueError, match="nope.json"):
+        learning.set_requests(WORLD, "craft", "nope.json", {})
+    with pytest.raises(ValueError, match="nope.json"):
+        learning.set_requests(WORLD, "craft", "../v3/nope.json", {})
+    assert learning.requests(WORLD) == {}
+    learning.set_requests(WORLD, "craft", "requests.json", {"render": "sketch"})
+    assert learning.requests(WORLD) == {
+        "craft": {"file": "requests.json", "fills": {"render": "sketch"}}
+    }
+    filled = "Its request render is filled by the connector sketch."
+    assert learning.brief_lines(WORLD, ["sketch", "other"]) == [where, filled]
+    assert learning.brief_lines(WORLD, ["other"]) == [where]  # not lent to this stage: no line
+
+    # Another version names its list otherwise and lists more: the table follows the pin.
+    learning.pin_pack(WORLD, "craft", "v3")
+    assert learning.brief_lines(WORLD, ["sketch"]) == [where.replace("v1", "v3"), filled]
+    learning.set_requests(WORLD, "craft", "tools/list.yaml", {"voice": "tts", "render": "sketch"})
+    assert learning.brief_lines(WORLD, ["tts", "sketch"])[1:] == [
+        filled,
+        "Its request voice is filled by the connector tts.",
+    ]
+    learning.unpin_pack(WORLD, "craft")
+    assert learning.brief_lines(WORLD, ["sketch"]) == [] and learning.requests(WORLD) == {}

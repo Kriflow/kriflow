@@ -2431,6 +2431,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skill-packs/{pack}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Uninstall
+         * @description Remove one installed version from the box. 409, removing nothing, while any World
+         *     pins it.
+         */
+        delete: operations["uninstall_api_skill_packs__pack__versions__version__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-packs/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Suggestions
+         * @description Every World's upstream suggestions, pending or approved, oldest first.
+         */
+        get: operations["suggestions_api_skill_packs_suggestions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-packs/{pack}/requests/{world_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Requests
+         * @description Set the World's request table for a pack it pins. A Build Session's brief is told,
+         *     for each request whose connector is lent to its stage, which connector fills it. 422
+         *     when the World does not pin the pack, the pinned version has no such list, or the list
+         *     names no such request.
+         */
+        put: operations["set_requests_api_skill_packs__pack__requests__world_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skill-packs/{pack}/pins/{world_id}": {
         parameters: {
             query?: never;
@@ -4712,6 +4776,15 @@ export interface components {
             /** Next Run At */
             next_run_at?: string | null;
         };
+        /** RequestTable */
+        RequestTable: {
+            /** File */
+            file: string;
+            /** Fills */
+            fills?: {
+                [key: string]: string;
+            };
+        };
         /**
          * ReviewItems
          * @description At a fan-out stage with `approve`: the Items approved, and those sent back, each with
@@ -5198,6 +5271,8 @@ export interface components {
             version: string;
             /** Skills */
             skills: string[];
+            /** Commit */
+            commit?: string | null;
         };
         /**
          * SkillVersion
@@ -5416,6 +5491,35 @@ export interface components {
              * @default
              */
             label: string;
+        };
+        /**
+         * Suggestion
+         * @description An upstream suggestion: a Retro's proposal against a Skill Pack's skill, pending or
+         *     approved, to be taken to the pack's own repo.
+         */
+        Suggestion: {
+            /** Pack */
+            pack: string;
+            /** Version */
+            version: string;
+            /** World Id */
+            world_id: string;
+            /** World */
+            world: string;
+            /** Skill */
+            skill: string;
+            /** Action */
+            action: string;
+            /** Summary */
+            summary: string;
+            /** Status */
+            status: string;
+            /** Proposal Id */
+            proposal_id: string;
+            /** Path */
+            path: string;
+            /** Created At */
+            created_at: string;
         };
         /**
          * Surprise
@@ -5903,6 +6007,10 @@ export interface components {
             skill_packs?: {
                 [key: string]: string;
             };
+            /** Skill Pack Requests */
+            skill_pack_requests?: {
+                [key: string]: unknown;
+            };
         };
         /**
          * WorldList
@@ -5931,8 +6039,9 @@ export interface components {
         };
         /**
          * WorldPins
-         * @description Which version of each Skill Pack a World is on, and the World's own skills those packs
-         *     set aside (kept on disk, not loaded, back on unpin).
+         * @description Which version of each Skill Pack a World is on, the World's own skills those packs set
+         *     aside (kept on disk, not loaded, back on unpin), and its request table: for each pack,
+         *     where its list of requests is and which connector fills which here.
          */
         WorldPins: {
             /** World Id */
@@ -5945,6 +6054,10 @@ export interface components {
             };
             /** Set Aside */
             set_aside: string[];
+            /** Requests */
+            requests: {
+                [key: string]: unknown;
+            };
         };
         /** WorldRef */
         WorldRef: {
@@ -10900,6 +11013,113 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    uninstall_api_skill_packs__pack__versions__version__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pack: string;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillPack"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    suggestions_api_skill_packs_suggestions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Suggestion"][];
+                };
+            };
+        };
+    };
+    set_requests_api_skill_packs__pack__requests__world_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pack: string;
+                world_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestTable"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldPins"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

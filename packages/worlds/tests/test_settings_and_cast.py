@@ -244,3 +244,23 @@ def test_a_new_world_pins_no_skill_pack_and_a_pin_is_a_setting(worlds: Worlds) -
     for bad in ["craft", {"craft": 1}, {"../up": "v1"}, {"craft": "a/b"}, {"craft": "--x"}]:
         with pytest.raises(ValueError, match="skill pack"):
             worlds.configure(world.id, {"skill_packs": bad})
+
+
+def test_a_worlds_request_table_is_a_setting_empty_until_set(worlds: Worlds) -> None:
+    world = worlds.create("Shorts")
+    assert world.skill_pack_requests == {}
+    table = {"craft": {"file": "tools/requests.json", "fills": {"render": "sketch"}}}
+    made = worlds.configure(world.id, {"skill_pack_requests": table})
+    assert made is not None and made.skill_pack_requests == table
+    assert worlds.get(world.id) == made
+    for bad in [
+        "craft",
+        {"craft": "requests.json"},
+        {"craft": {"file": 1, "fills": {}}},
+        {"craft": {"file": "x.json", "fills": {"render": 1}}},
+        {"craft": {"file": "x.json", "fills": {"a b": "sketch"}}},
+        {"craft": {"file": "x.json"}},
+        {"../up": {"file": "x.json", "fills": {}}},
+    ]:
+        with pytest.raises(ValueError, match="request table"):
+            worlds.configure(world.id, {"skill_pack_requests": bad})

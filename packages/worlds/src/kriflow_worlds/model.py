@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 from kriflow_worlds.packs import Casting
 
@@ -51,6 +51,10 @@ class World:
     skill_packs: dict[str, str] = field(default_factory=dict)
     """The Skill Packs the world pins, pack name to version. Empty until the operator pins one;
     Learning checks a pin against the installs and links its skills in."""
+    skill_pack_requests: dict[str, Any] = field(default_factory=dict)
+    """For each pinned pack, where its list of requests is (`file`) and which connector fills
+    which request in this world (`fills`, request id to connector name). Learning sets and
+    reads it; a Build Session's brief is told what follows from it."""
 
     def model_for(self, role: str | None) -> str | None:
         """The role's override, else the world's model; None leaves it to the global default.

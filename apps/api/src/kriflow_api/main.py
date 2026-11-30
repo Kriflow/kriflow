@@ -290,9 +290,9 @@ def internal_url() -> str:
     return settings.setting("INTERNAL_URL") or base_url()
 
 
-class WorldPins:
-    """A world's Skill Pack pins, kept with its settings (Worlds), as Learning reads and sets
-    them."""
+class PinsOfWorlds:
+    """Each world's Skill Pack pins and request table, kept with its settings (Worlds), as
+    Learning reads and sets them."""
 
     def __init__(self, worlds: Worlds) -> None:
         self.worlds = worlds
@@ -304,11 +304,21 @@ class WorldPins:
     def set(self, world_id: str, pins: dict[str, str]) -> None:
         self.worlds.configure(world_id, {"skill_packs": pins})
 
+    def all(self) -> Mapping[str, Mapping[str, str]]:
+        return {w.id: w.skill_packs for w in self.worlds.list_all()}
+
+    def requests(self, world_id: str) -> dict[str, dict[str, Any]]:
+        world = self.worlds.get(world_id)
+        return world.skill_pack_requests if world else {}
+
+    def set_requests(self, world_id: str, table: dict[str, dict[str, Any]]) -> None:
+        self.worlds.configure(world_id, {"skill_pack_requests": table})
+
 
 def learning_service(root: Path, worlds: Worlds | None = None) -> Learning:
     """Skills (shared ones in `<data_dir>/skills`, a world's own in its folder, the Skill Packs
     in `<data_dir>/skill-packs` that `worlds` pin), retro proposals and the scorecard."""
-    pins = WorldPins(worlds) if worlds else None
+    pins = PinsOfWorlds(worlds) if worlds else None
     return Learning(LearningStorage(migrated_db(root)), root, pins)
 
 
@@ -799,6 +809,9 @@ def create_app(
                     ),
                     inputs=[Path(p) for p in others],
                     brief=str(params.get("brief") or ""),
+                    # generated: where the pinned Skill Packs are, and which of the connectors
+                    # lent to this stage fills which of their requests in this world
+                    packs=learning_svc.brief_lines(run.world_id, [*named, *lent]),
                     sandbox=build.sandbox(project, folder, root, cache, secrets, domains, store),
                     servers=servers,
                     tools=tools,

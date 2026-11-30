@@ -932,8 +932,7 @@ def test_a_pinned_skill_packs_files_are_readable_and_another_version_is_not(
 ) -> None:
     """A pack skill is a link into the pinned install: its reference files and the pack's
     shared files are readable, by the link or by the install's own path; a version the world
-    does not pin is not."""
-    _seed(board)
+    does not pin is not. The same for the planner and the judge as for a worker."""
     data = tmp_path / "data"
     world = data / "worlds" / W
     for version in ("v1", "v2"):
@@ -945,21 +944,26 @@ def test_a_pinned_skill_packs_files_are_readable_and_another_version_is_not(
     v1 = data / "skill-packs/craft/v1"
     (world / "skills").mkdir(parents=True)
     (world / "skills/hooks").symlink_to(v1 / "shorts/skills/hooks", target_is_directory=True)
+    # The pin is the marker link Learning's sync leaves, whichever skills are linked in.
+    (world / "skill-packs").mkdir()
+    (world / "skill-packs/craft").symlink_to(v1, target_is_directory=True)
+    reads = [
+        Call("Read", {"file_path": str(world / "skills/hooks/references/rules.md")}),
+        Call("Read", {"file_path": str(v1 / "CONVENTIONS.md")}),
+        Call("Read", {"file_path": str(data / "skill-packs/craft/v2/CONVENTIONS.md")}),
+    ]
     script = Script(
-        [
-            Call("Read", {"file_path": str(world / "skills/hooks/references/rules.md")}),
-            Call("Read", {"file_path": str(v1 / "CONVENTIONS.md")}),
-            Call("Read", {"file_path": str(data / "skill-packs/craft/v2/CONVENTIONS.md")}),
-            GRAPH,
-            CLAIM,
-            FINISH,
-        ],
-        PASS,
+        [*reads, Answer({"tasks": [{"title": "Pull top shorts"}]})],
+        [*reads, GRAPH, CLAIM, FINISH],
+        [*reads, *PASS],
     )
     swarm = _swarm(board, data / "worlds", script)
     swarm.run_stage(W, R, S, "research", dict(STAGE), world)
-    assert _tools(board, "denied") == ["Read"]
-    assert _tools(board)[:2] == ["Read", "Read"]
+    log = board.list_log(S)
+    for agent in ("planner", WORKER, "judge"):
+        mine = [e for e in log if e.agent == agent and e.tool == "Read"]
+        kinds = [e.kind for e in mine if e.kind in ("tool", "denied")]
+        assert kinds == ["tool", "tool", "denied"], agent
     assert _worker(board).skills == [f"{W}:hooks"]  # and it loads as any world skill
 
 

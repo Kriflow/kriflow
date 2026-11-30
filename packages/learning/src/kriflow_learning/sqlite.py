@@ -116,14 +116,20 @@ class SqliteStorage:
             return [_proposal(r) for r in rows]
 
     def decide_proposal(
-        self, proposal_id: str, status: str, note: str, decided_at: str, event: Event
+        self,
+        proposal_id: str,
+        status: str,
+        note: str,
+        decided_at: str,
+        event: Event,
+        pack: str | None = None,
     ) -> Proposal | None:
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             changed = conn.execute(
-                "UPDATE skill_proposals SET status = ?, note = ?, decided_at = ?"
-                " WHERE id = ? AND status = 'pending'",
-                (status, note, decided_at, proposal_id),
+                "UPDATE skill_proposals SET status = ?, note = ?, decided_at = ?,"
+                " pack = COALESCE(?, pack) WHERE id = ? AND status = 'pending'",
+                (status, note, decided_at, pack, proposal_id),
             ).rowcount
             if not changed:
                 conn.execute("ROLLBACK")
@@ -134,6 +140,14 @@ class SqliteStorage:
             ).fetchone()
             conn.execute("COMMIT")
             return _proposal(row)
+
+    def suggestions(self) -> list[Proposal]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM skill_proposals WHERE pack IS NOT NULL AND status != 'rejected'"
+                " ORDER BY created_at, id"
+            ).fetchall()
+            return [_proposal(r) for r in rows]
 
     def archived(self, world_id: str) -> dict[str, str]:
         with self._conn() as conn:
