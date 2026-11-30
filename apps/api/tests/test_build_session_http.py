@@ -161,7 +161,7 @@ def test_a_build_session_gets_its_packages_tool_servers_confined_to_the_stage(
         options.allowed_tools
     )
     # Issue 638: the install it renders with is readable, read-only, and named in its prompt
-    files_ = dict(options.sandbox or {})["filesystem"]
+    files_: Any = dict(options.sandbox or {})["filesystem"]
     assert str(install) in files_["allowRead"] and str(install) not in files_["allowWrite"]
     assert [o.is_error for o in script.outcomes] == [False, False, True]
     assert (
