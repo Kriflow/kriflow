@@ -145,8 +145,8 @@ def plugin_folders(tree: Path) -> list[Path]:
     for plugin in plugins if isinstance(plugins, list) else ():
         source = plugin.get("source") if isinstance(plugin, dict) else None
         if isinstance(source, str) and source.startswith("./"):  # another kind is not in the tree
-            folder = (tree / source).resolve()
-            if folder.is_relative_to(root) and folder.is_dir():
+            folder = tree / source  # spelled from the tree, as the links to it are
+            if folder.resolve().is_relative_to(root) and folder.is_dir():
                 found.append(folder)
     return found
 
