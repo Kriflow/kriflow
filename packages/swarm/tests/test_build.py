@@ -551,6 +551,71 @@ def test_a_build_reads_the_pinned_skill_pack_and_runs_its_scripts_and_writes_not
     assert refused("Read", {"file_path": str(v1 / "CONVENTIONS.md")})  # unpinned: not readable
 
 
+def test_a_build_reads_and_runs_the_install_it_renders_with_and_writes_nothing_there(
+    tmp_path: Path,
+) -> None:
+    """Issue 638: the install of the package the build renders with (its `connector`) is the
+    session's to read and its programs (a browser) its to run, read-only; another version of it
+    and every other package stay denied with the rest of the data directory."""
+    world = tmp_path / "worlds/w"
+    folder = world / "runs/r/s/build"
+    folder.mkdir(parents=True)
+    install, older = tmp_path / "packages/render/1.1.0", tmp_path / "packages/render/1.0.0"
+    for version in (install, older):
+        (version / "bin").mkdir(parents=True)
+        (version / "bin/browser").write_text("#!/bin/sh\n")
+
+    def refused(tool: str, input: dict[str, Any], installs: list[Path]) -> bool:
+        return build.refusal(tool, input, folder, world, tmp_path, installs) is not None
+
+    browser = f"{install.resolve()}/bin/browser"
+    for tool, input in [
+        ("Read", {"file_path": browser}),
+        ("Glob", {"pattern": "**/browser", "path": str(install)}),
+        ("Bash", {"command": f"npx remotion still --browser-executable={browser} x.png"}),
+        ("Bash", {"command": f"ls {install.resolve()}"}),
+    ]:
+        assert not refused(tool, input, [install]), (tool, input)
+        assert refused(tool, input, []), (tool, input)  # none lent: denied as before
+    for tool, input in [
+        ("Write", {"file_path": browser, "content": "x"}),
+        ("Read", {"file_path": str(older / "bin/browser")}),
+        ("Bash", {"command": f"ls {older.resolve()}"}),
+        ("Bash", {"command": f"cat {install.resolve()}/../1.0.0/bin/browser"}),
+        ("Bash", {"command": f"ls {tmp_path.resolve()}/packages"}),
+    ]:
+        assert refused(tool, input, [install]), (tool, input)
+
+    rules = build.sandbox(folder, world, tmp_path, tmp_path / "npm-cache", [], installs=[install])
+    assert str(install.resolve()) in rules["filesystem"]["allowRead"]
+    assert not any(
+        install.resolve().is_relative_to(p) for p in rules["filesystem"]["allowWrite"]
+    )  # read-only
+    plain = build.sandbox(folder, world, tmp_path, tmp_path / "npm-cache", [])["filesystem"]
+    assert str(install.resolve()) not in plain["allowRead"]
+
+
+def test_the_install_line_is_in_the_brief_and_its_hooks_allow_it(
+    board: SqliteStorage, data: Path
+) -> None:
+    install = data / "packages/render/1.1.0"
+    (install / "bin").mkdir(parents=True)
+    (install / "bin/browser").write_text("#!/bin/sh\n")
+    sdk = _scripted(
+        board,
+        data,
+        [Call("Read", {"file_path": str(install / "bin/browser")}), Say("Done.")],
+        installs={"render": install},
+    )
+    line = (
+        f"The package render this build renders with is installed at {install.resolve()}:"
+        " yours to read, its programs (a browser, a CLI) yours to run, never to write."
+    )
+    assert f"{line}\nThe operator's brief: Make it loud." in sdk.prompts[0]
+    assert [o.is_error for o in sdk.outcomes] == [False]
+    assert "installed at" not in _scripted(board, data, [Say("Done.")]).prompts[0]
+
+
 def test_the_pack_lines_are_in_the_brief_and_a_build_without_any_has_none(
     board: SqliteStorage, data: Path
 ) -> None:
