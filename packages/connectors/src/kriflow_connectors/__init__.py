@@ -77,7 +77,7 @@ from kriflow_connectors.sandbox import (
 )
 from kriflow_connectors.setup import SetupStore
 from kriflow_connectors.sqlite import MIGRATIONS, SqliteStorage
-from kriflow_kernel import AGENT_TOOLS, new_id, posts_privately, scrub
+from kriflow_kernel import AGENT_TOOLS, SESSION_FILL, new_id, posts_privately, scrub
 from kriflow_kernel import settings as kernel_settings
 
 __all__ = [
@@ -509,6 +509,8 @@ class Connectors:
         Raises ValueError when that version is not installed or valid, or the name is taken."""
         if name in AGENT_TOOLS:
             raise ValueError(f"'{name}' is an Agent Tool the core gives swarm stages")
+        if name == SESSION_FILL:
+            raise ValueError(f"'{name}' is reserved: a Skill Pack request filled by the session")
         pinned = self.storage.enabled_packages(world_id).get(name)
         try:
             new = self.packages.manifest(name, version)
@@ -1256,6 +1258,8 @@ class Connectors:
             raise ValueError("a name is lower_snake_case, as workflows call it: fal_video")
         if name in AGENT_TOOLS:
             raise ValueError(f"'{name}' is an Agent Tool the core gives swarm stages")
+        if name == SESSION_FILL:
+            raise ValueError(f"'{name}' is reserved: a Skill Pack request filled by the session")
         if name in self.storage.enabled_packages(world_id):
             raise ValueError(f"'{name}' is a Connector Package this world enables already")
         if kind not in KINDS:

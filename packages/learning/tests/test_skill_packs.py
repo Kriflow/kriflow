@@ -197,6 +197,26 @@ def test_a_packs_skills_are_its_plugins_own_and_never_a_vendored_or_hidden_one(
     release(repo, "v6")
     with pytest.raises(PackError, match="marketplace.json"):
         learning.packs.install(str(repo), "v6")
+    # A plugin listed twice, however spelled, is one plugin: its skills once, so it installs.
+    put(
+        repo,
+        {MARKETPLACE: marketplace("shorts", "shorts").replace('"./shorts"}]', '"./shorts/"}]')},
+    )
+    release(repo, "v7")
+    assert learning.packs.install(str(repo), "v7").skills == ["hooks"]
+
+
+def test_an_install_whose_manifest_broke_lists_no_skills_and_never_breaks_a_world(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    """Install refuses a manifest that does not parse; one an install made before the manifest
+    was read (or edited since) lists no skills, so listing packs and a World's stages go on."""
+    pack = learning.packs.install(str(repo), "v1")
+    learning.pin_pack(WORLD, "craft", "v1")
+    (tmp_path / "skill-packs/craft/v1" / MARKETPLACE).write_text("{not json")
+    assert (learning.packs.get("craft", "v1") or pack).skills == [] and pack.skills
+    assert [p.skills for p in learning.packs.installed()] == [[]]
+    assert not [n for n, _, p in loaded(learning) if p]
 
 
 def test_a_pack_with_no_marketplace_manifest_has_its_top_level_skills_only(

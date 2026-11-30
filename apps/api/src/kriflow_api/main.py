@@ -787,8 +787,7 @@ def create_app(
             for name in dict.fromkeys([render, *lent]):
                 if registry.find(run.world_id, name, recorded) is None:
                     raise ConnectorError(f"{package.name} needs {name}, not enabled for this world")
-            # The install it renders with is its to read and run, read-only: the browser the
-            # render uses serves the session's own CLI, which then never downloads one.
+            # The install it renders with is its to read and run, read-only.
             renders = registry.find(run.world_id, render, recorded)
             installs = {render: Path(renders.folder)} if renders and renders.folder else {}
             named = [render] if session.get("tools") else []
@@ -820,15 +819,7 @@ def create_app(
                     # lent to this stage fills which of their requests in this world
                     packs=learning_svc.brief_lines(run.world_id, [*named, *lent]),
                     sandbox=build.sandbox(
-                        project,
-                        folder,
-                        root,
-                        cache,
-                        secrets,
-                        domains,
-                        store,
-                        uv_cache,
-                        list(installs.values()),
+                        project, folder, root, cache, secrets, domains, store, uv_cache
                     ),
                     installs=installs,
                     servers=servers,

@@ -251,7 +251,7 @@ def test_the_build_sessions_remotion_cli_renders_a_still_with_the_render_package
         (folder / name).parent.mkdir(exist_ok=True)
         (folder / name).write_text(text)
     (data / "npm-cache").mkdir()
-    rules = build.sandbox(folder, world, data, data / "npm-cache", [], installs=[install])
+    rules = build.lend(build.sandbox(folder, world, data, data / "npm-cache", []), [install])
     names = ("chrome-headless-shell", "headless_shell")
     shell = next(p for p in browsers.resolve().rglob("*") if p.name in names and p.is_file())
     # The sandbox's TMPDIR, writable in it, which Claude Code makes before a session's first

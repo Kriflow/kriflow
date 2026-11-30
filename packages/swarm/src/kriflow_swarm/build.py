@@ -148,14 +148,12 @@ def sandbox(
     domains: Sequence[str] = (),
     store: Path | None = None,
     uv: Path | None = None,
-    installs: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """The session's SandboxSettings. `secrets` are the connector key names to unset, `domains`
     the only hosts its Bash may reach (the package's `permissions.network`), `store` the shared
     pnpm store (`pnpm_env`), `uv` the cache `uv run` writes a script's dependencies to
-    (`UV_CACHE_DIR`): the sessions' own, never the one package installs trust. `installs` are
-    package installs the session may read and run programs from, never write (the one it
-    renders with, whose browser its own CLI uses)."""
+    (`UV_CACHE_DIR`): the sessions' own, never the one package installs trust. The installs a
+    session may read come from `lend`, which `Swarm.build` applies, so the two never drift."""
     build, world_folder, data_dir, cache = (
         p.resolve() for p in (build, world_folder, data_dir, cache)
     )
@@ -175,13 +173,20 @@ def sandbox(
                 *shared,
                 *map(str, readable(build, world_folder)),
                 *map(str, packs(world_folder, data_dir)),  # read-only: never in allowWrite
-                *(str(p.resolve()) for p in installs),  # read-only too
             ],
         },
         "credentials": {
             "envVars": [{"name": n, "mode": "deny"} for n in [*secrets, *MODEL_CREDENTIALS]]
         },
     }
+
+
+def lend(settings: dict[str, Any], installs: Sequence[Path]) -> dict[str, Any]:
+    """`settings` (from `sandbox`) with `installs` readable too, never writable: package
+    installs the session may read and run programs from."""
+    fs = settings["filesystem"]
+    read = [*fs["allowRead"], *(str(p.resolve()) for p in installs)]
+    return {**settings, "filesystem": {**fs, "allowRead": list(dict.fromkeys(read))}}
 
 
 def _within(path: str, cwd: Path, *roots: Path) -> bool:
@@ -289,7 +294,7 @@ def prompt(
         *packs,
         *(
             f"The package {name} this build renders with is installed at {folder.resolve()}:"
-            " yours to read, its programs (a browser, a CLI) yours to run, never to write."
+            " yours to read, its programs yours to run, never to write."
             for name, folder in (installs or {}).items()
         ),
         f"The operator's brief: {brief}" if brief else "",

@@ -13,6 +13,7 @@ pointed at is kept beside it, in `<pack>/.<version>.json`, never in the tree.
 
 import base64
 import json
+import logging
 import os
 import re
 import shutil
@@ -24,6 +25,8 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from kriflow_kernel import SESSION_FILL
+
 PACKS = "skill-packs"
 SKILL_FILE = "SKILL.md"
 MARKETPLACE = ".claude-plugin/marketplace.json"
@@ -31,9 +34,10 @@ PACK_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 """A tag as a folder name: never an option, never a path."""
 GIT_SECONDS = 300
-SESSION = "session"
+log = logging.getLogger(__name__)
+SESSION = SESSION_FILL
 """A request table's fill that names no connector: the session fills the request itself, with
-the pack's own skills in its own shell."""
+the pack's own skills in its own shell. No connector may take the name (Connectors refuses it)."""
 
 
 class PackError(ValueError):
@@ -130,10 +134,11 @@ def _submodules(env: dict[str, str], repo: Path) -> None:
 
 
 def plugin_folders(tree: Path) -> list[Path]:
-    """Where a pack's skills folders are, as Claude Code's plugin loader reads them: the folder
-    of each plugin the pack's `.claude-plugin/marketplace.json` names by a relative `source`
-    inside the tree, or the tree itself when the pack has no such manifest. Raises PackError for
-    a manifest that does not parse."""
+    """Where a pack's skills folders are, as Claude Code's plugin loader reads them by default:
+    the folder of each plugin the pack's `.claude-plugin/marketplace.json` names by a relative
+    `source` inside the tree, each once, or the tree itself when the pack has no such manifest.
+    A plugin's custom `skills` paths (in its plugin.json or its marketplace entry) are not read.
+    Raises PackError for a manifest that does not parse."""
     manifest = tree / MARKETPLACE
     if not manifest.is_file():
         return [tree]
@@ -146,7 +151,9 @@ def plugin_folders(tree: Path) -> list[Path]:
         source = plugin.get("source") if isinstance(plugin, dict) else None
         if isinstance(source, str) and source.startswith("./"):  # another kind is not in the tree
             folder = tree / source  # spelled from the tree, as the links to it are
-            if folder.resolve().is_relative_to(root) and folder.is_dir():
+            listed = {f.resolve() for f in found}  # a plugin listed twice is one plugin
+            inside = folder.resolve().is_relative_to(root) and folder.is_dir()
+            if inside and folder.resolve() not in listed:
                 found.append(folder)
     return found
 
@@ -155,9 +162,16 @@ def find_skills(tree: Path) -> dict[str, list[Path]]:
     """Every skill of a pack by name, exactly as the plugin loader would list them: the parents
     of `skills/<name>/SKILL.md` in each plugin folder (`plugin_folders`), one level, no hidden
     name. A vendored repo's skills, a hidden folder's or a folder no plugin is are not the
-    pack's: they stay in the install as files its skills may cite."""
+    pack's: they stay in the install as files its skills may cite. A manifest that does not
+    parse lists none, logged: install refuses it (`_check`), and an install made before the
+    manifest was read must not break a World's stages."""
+    try:
+        folders = plugin_folders(tree)
+    except PackError as exc:
+        log.warning("Skill Pack at %s lists no skills: %s", tree, exc)
+        return {}
     found: dict[str, list[Path]] = {}
-    for folder in plugin_folders(tree):
+    for folder in folders:
         for path in sorted(folder.glob(f"skills/*/{SKILL_FILE}")):
             if path.is_file() and not path.parent.name.startswith("."):
                 found.setdefault(path.parent.name, []).append(path.parent)
@@ -185,6 +199,7 @@ def _check(tree: Path) -> None:
     allowed the pack's folder must never follow one out of it) or a link to nothing. `tree` is
     named as the install will be, so a link resolves here as it will there."""
     root = tree.resolve()
+    plugin_folders(tree)  # raises for a manifest that does not parse
     for folder, dirs, files in os.walk(tree):
         for name in [*dirs, *files]:
             path = Path(folder) / name

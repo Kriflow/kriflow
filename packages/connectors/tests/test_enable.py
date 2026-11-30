@@ -67,6 +67,7 @@ def test_enabling_again_moves_the_pin(connectors: Connectors, packages: Packages
         ("nothing", "1.0.0", "nothing 1.0.0 is not installed"),
         ("..", "1.0.0", "is not installed"),
         ("graph", "1.0.0", "Agent Tool"),
+        ("session", "1.0.0", "reserved"),  # a Skill Pack request's fill for the session
     ],
 )
 def test_only_an_installed_version_under_a_free_name_enables(

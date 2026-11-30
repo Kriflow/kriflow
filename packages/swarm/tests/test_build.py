@@ -586,7 +586,9 @@ def test_a_build_reads_and_runs_the_install_it_renders_with_and_writes_nothing_t
     ]:
         assert refused(tool, input, [install]), (tool, input)
 
-    rules = build.sandbox(folder, world, tmp_path, tmp_path / "npm-cache", [], installs=[install])
+    rules = build.lend(
+        build.sandbox(folder, world, tmp_path, tmp_path / "npm-cache", []), [install]
+    )
     assert str(install.resolve()) in rules["filesystem"]["allowRead"]
     assert not any(
         install.resolve().is_relative_to(p) for p in rules["filesystem"]["allowWrite"]
@@ -609,9 +611,12 @@ def test_the_install_line_is_in_the_brief_and_its_hooks_allow_it(
     )
     line = (
         f"The package render this build renders with is installed at {install.resolve()}:"
-        " yours to read, its programs (a browser, a CLI) yours to run, never to write."
+        " yours to read, its programs yours to run, never to write."
     )
     assert f"{line}\nThe operator's brief: Make it loud." in sdk.prompts[0]
+    # the sandbox lends the same install the hooks allow, from the one mapping
+    lent: Any = dict(sdk.sessions[0].sandbox or {})["filesystem"]
+    assert str(install.resolve()) in lent["allowRead"]
     assert [o.is_error for o in sdk.outcomes] == [False]
     assert "installed at" not in _scripted(board, data, [Say("Done.")]).prompts[0]
 

@@ -1538,7 +1538,12 @@ A Skill Pack is a pinned release of skills kept outside Kriflow, in a git repo o
 out as Claude Code's plugin marketplaces are: `.claude-plugin/marketplace.json` names its plugins
 and their folders (`"source": "./plugins/craft"`), each holding `skills/<name>/SKILL.md`, beside
 whatever shared files the skills cite (conventions, lists, scripts). A repo with no marketplace
-manifest is one folder of skills, `skills/<name>/SKILL.md` at its root. Kriflow installs a
+manifest is one folder of skills, `skills/<name>/SKILL.md` at its root. Only this default
+layout is read: a plugin's custom `skills` paths (in its `plugin.json` or its marketplace entry)
+are not, and a plugin listed twice counts once. The skills are read off the install every time,
+so an install made before this rule (issue 638) lists its skills by it from the next stage on;
+an install whose manifest no longer parses lists none, logged, and install refuses such a
+manifest. Kriflow installs a
 release once, a World pins the version it runs, and every agent of that World loads the pack's
 skills from that one install. Kriflow reads two things in the tree and no more: where the skill
 folders are, and the ids in the one list of requests a World's table names (Requests, below).
@@ -1653,8 +1658,8 @@ ks suggestions                                   # GET  /api/skill-packs/suggest
   and it must hold a list. `ks requests <world id> <pack> <file>
   <request>=<connector> ...` sets the World's request table for a pack it pins: where that list
   is in the install, and which connector fills which request in this World, or `session`, which
-  says the session fills it itself with the pack's own skills in its own shell (a connector
-  named `session` cannot fill a request), replaced whole
+  says the session fills it itself with the pack's own skills in its own shell (so no
+  connector may be named `session`: adding or enabling one is refused), replaced whole
   (422 when the World does not pin the pack, the pinned version has no such file, or the list
   has no such request). It is one of the World's settings (`skill_pack_requests`), changed only
   here, and dropped for a pack on unpin. A Build Session's prompt then carries generated lines,
