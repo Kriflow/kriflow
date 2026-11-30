@@ -169,7 +169,8 @@ class Learning:
 
     def set_requests(self, world_id: str, pack: str, file: str, fills: dict[str, str]) -> None:
         """Set the world's request table for a pack it pins: `file`, the pack's machine-readable
-        list of the requests its skills make (JSON or YAML, a path in the install), and `fills`,
+        list of the requests its skills make (JSON or YAML, a path in the install, with `#<key>`
+        after it when the list is under that top-level key and not `requests`), and `fills`,
         request id to connector name, replaced whole. Raises ValueError, changing nothing, when
         the world does not pin the pack, the pinned version has no such list, or the list names
         no such request."""
