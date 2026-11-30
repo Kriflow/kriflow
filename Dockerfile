@@ -42,7 +42,9 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON=3.12.15 UV_PYTHON_PREFEREN
 # do not bring (issue 401); git, to clone a package installed from a git URL (issue 225); the font
 # cache made now, which a sandboxed browser cannot write; zstd, which tools/backup_data.py
 # compresses on every core with; libatomic1, which the node Playwright's Python driver ships
-# needs before it can install or drive a browser (Seat on Mars, 2026-11-27)
+# needs before it can install or drive a browser (Seat on Mars, 2026-11-27); ffmpeg (and
+# ffprobe), which a Build Session's Bash cuts, mixes and measures video with: a pinned Skill
+# Pack's scripts have no install step to bring one, and it is a tool of the shell, as ripgrep is
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libnss3 libdbus-1-3 libatk1.0-0 libgbm-dev libasound2 libxrandr2 libxkbcommon-dev \
     libxfixes3 libxcomposite1 libxdamage1 libatk-bridge2.0-0 libpango-1.0-0 libcairo2 libcups2 \
@@ -52,10 +54,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libatomic1 \
     bubblewrap socat ripgrep \
     zstd \
+    ffmpeg \
     git ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && fc-cache -f \
-  && ldconfig -p | grep -q libSM.so.6 && ldconfig -p | grep -q libICE.so.6
+  && ldconfig -p | grep -q libSM.so.6 && ldconfig -p | grep -q libICE.so.6 \
+  && ffmpeg -hide_banner -encoders | grep -q libx264 && ffprobe -version > /dev/null
 # Node and npm, for the packages that install with them (ADR 0026)
 COPY --from=node:22.23.4-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=node:22.23.4-bookworm-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm

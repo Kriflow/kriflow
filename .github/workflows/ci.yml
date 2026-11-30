@@ -29,9 +29,10 @@ jobs:
       - run: uv run python tools/check_imports.py packages
       - run: uv run python tools/check_office_imports.py apps/web/src
       # bubblewrap, socat and ripgrep for the OS sandbox every connector process and a Build
-      # Session's Bash run in, and the AppArmor profile that lets bubblewrap make user namespaces.
+      # Session's Bash run in, and the AppArmor profile that lets bubblewrap make user namespaces;
+      # ffmpeg, which the image gives that Bash (apps/api/tests/test_build_sandbox.py).
       - run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat ripgrep
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat ripgrep ffmpeg
           sudo tools/allow-bwrap-userns.sh
       - run: uv run pytest
 

@@ -109,6 +109,39 @@ def test_two_skills_with_one_name_or_a_link_out_of_the_pack_refuse_the_install(
     assert [p.version for p in learning.packs.installed()] == ["v6"]
 
 
+def test_a_submodule_comes_with_the_pack_and_a_link_to_nothing_refuses_the_install(
+    learning: Learning, tmp_path: Path, repo: Path
+) -> None:
+    lent = tmp_path / "src" / "lent"  # a second repo, borrowed by the pack as a submodule
+    lent.mkdir()
+    git(lent, "init", "--quiet", "-b", "main")
+    put(lent, {"notes/timing.md": "Cut on the action.\n"})
+    release(lent, "v1")
+    local = ("-c", "protocol.file.allow=always")
+    git(repo, *local, "submodule", "--quiet", "add", "../lent", "vendor/lent")
+    refs = repo / "shorts/skills/hooks/references"
+    os.symlink("../../../../vendor/lent/notes/timing.md", refs / "timing.md")
+    release(repo, "v3")
+    learning.packs.install(str(repo), "v3")
+    v3 = tmp_path / "skill-packs/craft/v3"
+    link = v3 / "shorts/skills/hooks/references/timing.md"
+    assert link.is_symlink() and link.read_text() == "Cut on the action.\n"
+    assert not list(v3.rglob(".git"))
+
+    os.symlink("../../../../vendor/lent/notes/gone.md", refs / "gone.md")
+    release(repo, "v4")
+    with pytest.raises(PackError, match=r"references/gone.md is a link to nothing"):
+        learning.packs.install(str(repo), "v4")
+    (refs / "gone.md").unlink()
+    for tag, url in (("v5", "ssh://git@example.org/lent.git"), ("v6", f"file://{lent}")):
+        git(repo, "config", "--file", ".gitmodules", "submodule.vendor/lent.url", url)
+        release(repo, tag)
+        with pytest.raises(PackError, match="submodule's URL is https"):
+            learning.packs.install(str(repo), tag)
+    assert [p.name for p in (tmp_path / "skill-packs/craft").iterdir() if p.is_dir()] == ["v3"]
+    assert not list((tmp_path / "skill-packs").glob(".incoming-*"))  # no scraps
+
+
 def test_a_private_repo_token_reaches_git_by_its_environment_only(tmp_path: Path) -> None:
     from kriflow_learning.packs import git_env
 
@@ -118,6 +151,8 @@ def test_a_private_repo_token_reaches_git_by_its_environment_only(tmp_path: Path
     assert "s3cret" not in " ".join(env.values())  # encoded, and only for that host
     assert "GIT_CONFIG_COUNT" not in git_env("https://github.com/acme/craft.git", None)
     assert "GIT_CONFIG_COUNT" not in git_env(str(tmp_path), "s3cret")  # a local path needs none
+    assert env["GIT_ALLOW_PROTOCOL"] == "https"  # no local path, a submodule's either
+    assert git_env(str(tmp_path), None)["GIT_ALLOW_PROTOCOL"] == "https:file"
 
 
 def test_a_world_pins_one_installed_version_and_a_new_world_has_none(

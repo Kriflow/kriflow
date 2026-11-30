@@ -5,9 +5,9 @@ network domains; the core knows nothing of what it builds.
 Swarm agents have no shell. A build session does, inside its build folder only: the Agent SDK's OS
 sandbox (Seatbelt on macOS, bubblewrap on Linux) runs every Bash command with no way out
 (`allowUnsandboxedCommands: false`, `failIfUnavailable`), writes limited to the build folder, the
-npm cache and the pnpm store, reads of the data directory denied except those, the stage's
-own world (its read-only `assets/` included) and the Skill Packs that world pins (`packs`,
-read-only, scripts included), and network limited to the domains the package
+npm cache, the pnpm store and a uv cache of its own, reads of the data directory denied except
+those, the stage's own world (its read-only `assets/` included) and the Skill Packs that world
+pins (`packs`, read-only, scripts included), and network limited to the domains the package
 declares (`permissions.network`). The PreToolUse hooks enforce the same path rules on the file
 tools, so a sandbox that is off or misconfigured still cannot write outside the folder or read the
 data directory's `.env`; for Bash they refuse an unsandboxed command and, as a tripwire, one that
@@ -146,14 +146,17 @@ def sandbox(
     secrets: list[str],
     domains: Sequence[str] = (),
     store: Path | None = None,
+    uv: Path | None = None,
 ) -> dict[str, Any]:
     """The session's SandboxSettings. `secrets` are the connector key names to unset, `domains`
     the only hosts its Bash may reach (the package's `permissions.network`), `store` the shared
-    pnpm store (`pnpm_env`)."""
+    pnpm store (`pnpm_env`), `uv` the cache `uv run` writes a script's dependencies to
+    (`UV_CACHE_DIR`): the sessions' own, never the one package installs trust."""
     build, world_folder, data_dir, cache = (
         p.resolve() for p in (build, world_folder, data_dir, cache)
     )
     shared = [str(cache), *([str(store.resolve()), str(PNPM_LOCKS.resolve())] if store else [])]
+    shared += [str(uv.resolve())] if uv else []
     return {
         "enabled": True,
         "failIfUnavailable": True,
