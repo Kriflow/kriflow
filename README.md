@@ -901,7 +901,17 @@ Skill Packs its world pins are its to read and their scripts its to run, never t
 sandbox allows reads of each pinned install's folder (`<data dir>/skill-packs/<pack>/<version>`,
 mounted read-only in the sandbox service, as the shared skills folder is), and the Read, Glob
 and Grep rules allow the same; any other version stays denied with the rest of the data
-directory. Its params `model` (over the
+directory. What is pinned is read off the World's marker links (`worlds/<id>/skill-packs/<pack>`,
+Skill Packs, below), not off the skills it loads, so a pack with every skill archived, or one
+that ships only shared files and scripts, is readable too. The Bash tripwire knows a readable
+folder by its whole name (`v1` is not `v1.1`), lets it be followed by the shell's punctuation
+(`cd <folder>; ls`), and refuses a path spelled in the command that leaves one, by `..`, quoted
+or not, across a joined line, by a glob that can match `..` (`.?`, `.*`), or through a link such
+as a marker. A marker counts only under its pack's name. It reads the command's text only: a write into a
+pinned install, or a path a variable or a script puts together, is the sandbox's to deny, and
+it does. The prompt also carries generated lines about each pinned pack: where it is, and which of
+the connectors lent to the stage fills which of the pack's requests (the World's request table,
+Skill Packs, below); a World with no pin gets none. Its params `model` (over the
 world's worker model, the Cast), `max_turns` (80) and `minutes` (20) set the session's model and
 limits. It is logged, costed against the run's Budget and stopped by it like any agent; failing
 twice, or running out of time, fails the stage with the builder's last log lines. Then the
@@ -1515,8 +1525,9 @@ proposal is decided.
 A Skill Pack is a pinned release of skills kept outside Kriflow, in a git repo of its own: one or
 more folders each holding `skills/<name>/SKILL.md`, beside whatever shared files the skills cite
 (conventions, lists, scripts). Kriflow installs a release once, a World pins the version it runs,
-and every agent of that World loads the pack's skills from that one install. Kriflow treats the
-tree as opaque: it finds the skill folders and reads nothing else. There is no page for this yet;
+and every agent of that World loads the pack's skills from that one install. Kriflow reads two
+things in the tree and no more: where the skill folders are, and the ids in the one list of
+requests a World's table names (Requests, below). All else in it is opaque. There is no page for this yet;
 the operator uses `kriflow-skill-packs` in the api container (it calls `/api/skill-packs`, with
 an API token of the whole server from the Tokens page in `KRIFLOW_API_TOKEN`), or the same
 endpoints from a signed-in session.
@@ -1527,6 +1538,10 @@ ks install https://github.com/you/craft v1.2.0   # POST /api/skill-packs {"sourc
 ks list                                          # GET  /api/skill-packs
 ks pin <world id> craft v1.2.0                   # PUT  /api/skill-packs/craft/pins/<world id> {"version"}
 ks unpin <world id> craft                        # DELETE /api/skill-packs/craft/pins/<world id>
+ks uninstall craft v1.1.0                        # DELETE /api/skill-packs/craft/versions/v1.1.0
+ks requests <world id> craft requests.json render=renderer voice=tts
+                                                 # PUT  /api/skill-packs/craft/requests/<world id> {"file", "fills"}
+ks suggestions                                   # GET  /api/skill-packs/suggestions
 ```
 
 - Install: the source is an https git URL (no credentials in it) or the absolute path of a local
@@ -1535,9 +1550,18 @@ ks unpin <world id> craft                        # DELETE /api/skill-packs/craft
   relative references to its own files and to the pack's shared files keep working. The pack's
   name is the repo's unless `--name` gives one. Versions sit side by side and an installed one is
   never written again: installing it a second time answers 409. Two skills with one name in the
-  pack, or a symlink that leaves the pack (an absolute one too), refuse the install with a 422,
-  and nothing is left behind. git runs with none of the operator's git config, hooks or
-  submodules.
+  pack, or a symlink that leaves the pack (an absolute one, or one into a sibling version, too),
+  refuse the install with a 422, and nothing is left behind. git runs with none of the
+  operator's git config, hooks or submodules.
+- The commit the tag pointed at is recorded beside the install
+  (`<data dir>/skill-packs/<pack>/.<tag>.json`, never in the tree) and shown as `commit` by
+  install and list; an install made before this was recorded shows `null`. Installing a tag
+  again asks the source where the tag points now: the 409 says the commit installed and, when
+  the tag was moved, the commit it points at now. Nothing is rewritten: to take a moved tag,
+  uninstall the version and install it again, or better, ask for a new tag.
+- Uninstall removes one version, its folder and its commit record. It answers 409 and removes
+  nothing while any World pins that version (the answer names the Worlds), and 404 for a version
+  that is not installed. Never delete an install's folder by hand.
 - A private repo: either set `KRIFLOW_SKILL_PACK_TOKEN` where you run the command (a GitHub
   access token with read access to the repo, such as `KRIFLOW_SKILL_PACK_TOKEN=$(gh auth token)`
   on the host, passed through by `-e` above). It travels in the install request's body to git's
@@ -1545,8 +1569,10 @@ ks unpin <world id> craft                        # DELETE /api/skill-packs/craft
   written to disk, logged or put on a command line. Or clone the repo with your own credentials
   and install the copy by path, as for a private Connector Package:
   `docker compose cp craft api:/data/sources/craft`, then `ks install /data/sources/craft v1.2.0`.
-- List answers `installed` (every version with the skills found in it) and `worlds` (each
-  World's `pins`, pack to version, and the names of its own skills a pack `set_aside`). A new
+- List answers `installed` (every version with the skills found in it and its `commit`) and
+  `worlds` (each World's `pins`, pack to version, the names of its own skills a pack
+  `set_aside`, and its `requests` table). A `<name>.<n>` in `set_aside` is a second copy kept
+  in `archived-skills` (Precedence, below): never loaded or restored, yours to look at there. A new
   World pins nothing. The pin is one of the World's settings (`skill_packs` on
   `GET /api/worlds/<id>`), changed only by pin and unpin: the settings form does not take it.
 - Pin: refused with 422 when that version is not installed (the answer lists the ones that
@@ -1556,20 +1582,56 @@ ks unpin <world id> craft                        # DELETE /api/skill-packs/craft
 - Precedence, highest first: a pinned pack's skill, the World's own, a shared one. This is the
   one place the World does not win, on purpose: the pack is the released craft. A World skill
   of the same name is set aside, moved to `worlds/<id>/archived-skills/<name>` and listed under
-  `?archived=true` with `set_aside_by`; nothing is lost, and its versions stay.
+  `?archived=true` with `set_aside_by`; nothing is lost, and its versions stay. It is set aside
+  only while a pinned pack has a skill of its name: after an unpin, an upgrade that dropped the
+  skill, or an install that vanished from disk, the next sync moves it back and it loads again.
+  A sync never deletes or overwrites anything in `archived-skills`: a second folder of a
+  set-aside (or archived) name that someone makes by hand in the skills folder is moved beside
+  the first as `<name>.1`, `<name>.2`, kept and never loaded, and named in the list answer's
+  `set_aside` for that World. Any other skill folder left in `archived-skills` whose name is
+  neither archived nor a pinned pack skill's is moved back by the next sync and loads as the
+  World's own, in place of a shared skill of that name.
+- A link in a World's skills folder is ours by how it is spelled or by where it leads: one
+  into the shared skills or the packs folder that does not lead where the shared folder and the
+  pins ask is removed at the next sync. The link Kriflow writes names the shared or pack
+  skill's own path, so a shared skill that is itself a link to a checkout elsewhere leaves the
+  Worlds when it leaves the shared folder. A link made by hand to anywhere else stays.
 - Nothing in a World edits a pack skill. `POST /api/worlds/<id>/skills` for one answers 422, and
   a Retro that proposes changing one records an upstream suggestion instead: the proposal with
   its evidence, its `pack` set, shown at the retro gate and in `proposal.md` as a suggestion for
-  the pack's own repo. Approving it writes nothing to the World. A Retro changes the World's own
+  the pack's own repo. Approving it writes nothing to the World. A proposal made against the
+  World's own skill before a pack of that name was pinned, and approved after, becomes an
+  upstream suggestion for that pack in the same way. A Retro changes the World's own
   skills as before. A pack skill can still be archived for one World (no stage there loads it).
+- `ks suggestions` lists every World's upstream suggestions, pending or approved, oldest first,
+  so they can be taken to the pack's repo: `pack`, `version`, `world_id` and `world`, `skill`,
+  `action`, `summary`, `status`, `proposal_id` and `path`, the proposal with its evidence as a
+  file relative to the data dir.
 - Upgrade: install the new tag, then pin it. Each World moves when you pin it, never by itself,
   and the old version stays installed for the Worlds still on it. A skill the new version
   dropped brings back the World's own it had set aside.
 - Unpin: the pack's skills leave the World and every skill it had set aside loads again.
 - Swarm, planner and judge agents may Read the pinned pack's whole folder, so a skill's
   reference files and the pack's shared files open by path. A Build Session loads no skills
-  but reads the pinned pack's folder and runs its scripts (Build Sessions, below), read-only.
-  A version the World does not pin is readable by neither.
+  but reads the pinned pack's folder and runs its scripts (Build Sessions, above), read-only.
+  A version the World does not pin is readable by neither. Both read the pin off one marker
+  link per pinned pack, `worlds/<id>/skill-packs/<pack>` to the install, which the sync writes
+  and keeps equal to the pins: a pinned pack stays readable when the World has archived every
+  one of its skills, or when it ships none.
+- Requests: a pack may ship a machine-readable list of the requests its skills make of tools,
+  a JSON or YAML file anywhere in its tree. Kriflow reads it as data and only for the ids: the
+  list is the document itself or, in a mapping, its `requests`, and a request is a string or an
+  object whose `id`, `name` or `request` is one. `ks requests <world id> <pack> <file>
+  <request>=<connector> ...` sets the World's request table for a pack it pins: where that list
+  is in the install, and which connector fills which request in this World, replaced whole
+  (422 when the World does not pin the pack, the pinned version has no such file, or the list
+  has no such request). It is one of the World's settings (`skill_pack_requests`), changed only
+  here, and dropped for a pack on unpin. A Build Session's prompt then carries generated lines,
+  never hand-written: `The Skill Pack <pack> <version> is at <path>: ...` for each pinned pack,
+  and `Its request <id> is filled by the connector <name>.` for each request in the table that
+  the pinned version's list still names and whose connector is lent to that stage (the
+  package's own `[build_session].tools` connector, and each one `params.tools` names). Nothing
+  lent, or no table, gives the path line alone; no pin gives no lines.
 - A run records the packs its stages loaded as `skill_packs` (pack to version, the World's pins
   when each such stage started) on `GET /api/runs/<id>`, beside the Connector Package versions
   its workflow version pins.

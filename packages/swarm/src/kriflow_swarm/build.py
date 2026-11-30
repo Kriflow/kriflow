@@ -16,6 +16,7 @@ composition root blanks them, and the sandbox unsets them and the model credenti
 command.
 """
 
+import fnmatch
 import os
 import re
 import sys
@@ -33,6 +34,37 @@ MODEL_CREDENTIALS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]
 WRITES = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path"}
 READS = {"Read": "file_path", "Glob": "path", "Grep": "path"}
 _ENV = re.compile(r"(?<![\w.-])\.env(?![\w.-])")
+_CLIMBS = "\0"
+"""Left in a Bash command where a path starting at a readable folder leaves it."""
+_TAIL = r"""(?![\w.+-])([^\s|;&)<>:]*)"""
+"""After a readable folder's name in a Bash command: the name ends there (`v1` is not in `v1.1`
+or `v10`), and the rest of its path runs to a space or the shell's punctuation, quotes kept."""
+_SPELLED = re.compile(r"""['"\\]""")
+_HOP = re.compile(r"(?<![\w.^~])\.\.(?![\w.])")
+"""A `..` standing alone in a Bash command, as a path's hop does; `HEAD~2..HEAD` has none."""
+
+
+def _leaves(folder: Path, tail: str, command: str, roots: Sequence[Path]) -> bool:
+    """Whether `folder` + `tail`, as a Bash command spells it, is a path out of every root.
+    Resolved on disk with quotes and backslashes dropped, so `..`, a link on the way (the world's
+    marker link to a pinned Skill Pack) and a hop spelled `"../x"` or `.\\.` all count. A tail
+    the shell puts together cannot be read, so it leaves: braces around a `..`, a glob that can
+    match `..` (`.?`, `.*`), and a `$` or a backtick when the command has a hop to put in."""
+    plain = _SPELLED.sub("", tail).rstrip("`")
+    globbed = any(
+        s.startswith(".") and set("*?[") & set(s) and fnmatch.fnmatchcase("..", s)
+        for s in plain.split("/")
+    )
+    built = set("$`") & set(tail.rstrip("`")) and _HOP.search(command)
+    if ("{" in tail and ".." in tail) or globbed or built:
+        return True
+    try:
+        target = Path(str(folder) + plain).resolve()
+    except (OSError, RuntimeError, ValueError):  # a link loop, a name too long
+        return True
+    return not any(target.is_relative_to(r) for r in roots)
+
+
 SKILLS = "skills"
 """The data folder's shared skills, which a world's skills folder links into."""
 PACKS = "skill-packs"
@@ -67,20 +99,20 @@ def readable(build: Path, world_folder: Path) -> list[Path]:
 
 
 def packs(world_folder: Path, data_dir: Path) -> list[Path]:
-    """The installs of the Skill Packs the world pins, read off its skills folder: Learning
-    links each pinned pack skill there, into `<data>/skill-packs/<pack>/<version>/`, and a pack
-    is pinned exactly while such a link exists. The whole install is the answer, so a skill's
-    reference files and the pack's shared files and scripts come with it. Resolved, and only a
-    link into a version's folder counts; no packs folder or no skills folder gives none."""
+    """The installs of the Skill Packs the world pins, read off its `skill-packs` folder:
+    Learning leaves one marker link per pinned pack there, to `<data>/skill-packs/<pack>/
+    <version>/`, whichever of the pack's skills the world loads. The whole install is the answer,
+    so a skill's reference files and the pack's shared files and scripts come with it. Resolved,
+    and only a link named as its pack, to a version's folder itself, counts; no packs folder or
+    no marker gives none."""
     root = (data_dir / PACKS).resolve()
-    skills = world_folder / SKILLS
+    marks = world_folder / PACKS
     found = set()
-    for link in skills.iterdir() if skills.is_dir() else ():
+    for link in marks.iterdir() if marks.is_dir() else ():
         target = link.resolve()
-        if link.is_symlink() and target.is_relative_to(root):
-            parts = target.relative_to(root).parts
-            if len(parts) > 2 and target.is_dir():
-                found.add(root / parts[0] / parts[1])
+        named = link.name == target.parent.name  # one marker a pack: another name is not ours
+        if link.is_symlink() and target.is_dir() and target.parent.parent == root and named:
+            found.add(target)
     return sorted(found)
 
 
@@ -157,7 +189,9 @@ def refusal(
     tool: str, input: dict[str, Any], build: Path, world_folder: Path, data_dir: Path
 ) -> str | None:
     """Why the build session may not make this call, by the path rules; None allows it.
-    The Bash check is a tripwire on the command's text; the sandbox is the wall."""
+    The Bash check is a tripwire on the command's text; the sandbox is the wall. It reads reads
+    only, and only paths spelled in the command: a write into a readable folder, or a path a
+    variable or a script puts together, is the sandbox's to deny."""
     build, world_folder, data_dir = build.resolve(), world_folder.resolve(), data_dir.resolve()
     pinned = packs(world_folder, data_dir)
     if tool in WRITES:
@@ -167,7 +201,8 @@ def refusal(
         path = str(input.get(READS[tool]) or build)
         pattern = str(input.get("pattern") or "") if tool == "Glob" else ""
         roots = (build, world_folder, data_dir / SKILLS, *pinned)
-        if not _within(path, build, *roots) or pattern.startswith(("/", "~", "..")):
+        climbs = pattern.startswith(("/", "~")) or ".." in Path(pattern).parts
+        if not _within(path, build, *roots) or climbs:
             return (
                 f"{tool} is limited to the build folder, this world's folder and the Skill"
                 " Packs it pins."
@@ -177,9 +212,21 @@ def refusal(
     elif tool == "Bash":
         if input.get("dangerouslyDisableSandbox"):
             return "Bash runs only inside the sandbox."
-        command = str(input.get("command") or "")
-        for folder in (build, world_folder, *pinned):  # inside the data directory, but readable
-            command = command.replace(str(folder), "")
+        # A backslash and a newline join two lines: gone, as the shell reads them.
+        command = str(input.get("command") or "").replace("\\\n", "")
+        # Inside the data directory, but readable: gone from the text read on below, with the
+        # rest of its path, unless that path leaves what is readable.
+        roots = (build, world_folder, data_dir / SKILLS, *pinned)
+
+        def seen(match: re.Match[str], folder: Path) -> str:
+            tail = match.group(1)
+            return _CLIMBS if _leaves(folder, tail, command, roots) else tail
+
+        for folder in (build, world_folder, *pinned):
+            named = re.escape(str(folder)) + _TAIL
+            command = re.sub(named, lambda m, f=folder: seen(m, f), command)
+        if _CLIMBS in command:
+            return "Bash may not leave a readable folder, by `..` or by a link."
         names = {str(data_dir)}
         if data_dir.is_relative_to(Path.home()):
             names.add(f"~/{data_dir.relative_to(Path.home())}")
@@ -208,10 +255,11 @@ def prompt(
     decisions: list[str],
     inputs: Sequence[Path] = (),
     assets: Sequence[Path | str] = (),
+    packs: Sequence[str] = (),
 ) -> str:
     """The package's `task` for this stage, then what the core adds to every Build Session:
-    the stage's other input files, the world's assets, the run's decisions and the operator's
-    `brief`."""
+    the stage's other input files, the world's assets, the run's decisions, `packs` (lines
+    generated about the Skill Packs the world pins, given whole) and the operator's `brief`."""
     lines = [
         task,
         f"The stage's other inputs, also yours to read: {', '.join(map(str, inputs))}."
@@ -222,6 +270,7 @@ def prompt(
         if assets
         else "",
         *decisions,
+        *packs,
         f"The operator's brief: {brief}" if brief else "",
     ]
     return "\n".join(line for line in lines if line)

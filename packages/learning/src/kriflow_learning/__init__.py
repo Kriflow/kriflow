@@ -16,6 +16,7 @@ Learning reads events and files; it changes behaviour only through that gate, wh
 """
 
 import json
+from collections.abc import Collection
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,8 +32,8 @@ from kriflow_learning.model import (
     SkillVersion,
     WorkflowSuggestion,
 )
-from kriflow_learning.packs import PackError, SkillPack, SkillPacks
-from kriflow_learning.ports import Ask, MemoryPins, Pins, Storage
+from kriflow_learning.packs import VERSION, PackError, SkillPack, SkillPacks
+from kriflow_learning.ports import Ask, MemoryPins, Pins, Requests, Storage
 from kriflow_learning.retro import (
     RECURRENCE,
     RETRO_SCHEMA,
@@ -67,6 +68,7 @@ __all__ = [
     "Pins",
     "Proposal",
     "Recurrence",
+    "Requests",
     "Retro",
     "RunScore",
     "Skill",
@@ -131,18 +133,90 @@ class Learning:
         pins = dict(self.pins.get(world_id))
         del pins[pack]
         self._repin(world_id, pins)
+        if pack in (table := self.pins.requests(world_id)):
+            self.pins.set_requests(world_id, {k: v for k, v in table.items() if k != pack})
+
+    def uninstall_pack(self, pack: str, version: str) -> SkillPack:
+        """Remove one installed version of the pack from the box. Raises ValueError, removing
+        nothing, while any world pins it; KeyError when it is not installed. No lock between the
+        check and the removal: one operator, and a pin on an install that is gone loads nothing
+        and breaks nothing (the sync)."""
+        by = sorted(w for w, pins in self.pins.all().items() if pins.get(pack) == version)
+        if by:
+            raise ValueError(
+                f"{pack} {version} is pinned by {', '.join(by)}: unpin it there, or pin another"
+                " version, first"
+            )
+        return self.packs.uninstall(pack, version)
 
     def set_aside(self, world_id: str) -> list[Skill]:
         """The world's own skills a pinned pack's skill of the same name set aside."""
         return self.files.list_set_aside(world_id, self.storage.archived(world_id))
 
+    def spare_skills(self, world_id: str) -> list[str]:
+        """Second copies of a set-aside or archived skill kept on disk as `<name>.<n>`: never
+        loaded, never restored, the operator's to look at."""
+        return self.files.spare(world_id)
+
     def _repin(self, world_id: str, pins: dict[str, str]) -> None:
-        before = set(self.files.pack_skills(world_id))
         self.pins.set(world_id, pins)
-        kept = self.storage.archived(world_id)
-        for name in before - set(self.files.pack_skills(world_id)) - set(kept):
-            self.files.restore(world_id, name)  # set aside by a pack skill that is gone now
-        self.sync(world_id)
+        self.sync(world_id)  # links the pins' skills, and restores what they no longer set aside
+
+    def requests(self, world_id: str) -> Requests:
+        """The world's request table: for each pack it pins, where the pack's list of requests
+        is and which connector fills which of them here."""
+        return self.pins.requests(world_id)
+
+    def set_requests(self, world_id: str, pack: str, file: str, fills: dict[str, str]) -> None:
+        """Set the world's request table for a pack it pins: `file`, the pack's machine-readable
+        list of the requests its skills make (JSON or YAML, a path in the install), and `fills`,
+        request id to connector name, replaced whole. Raises ValueError, changing nothing, when
+        the world does not pin the pack, the pinned version has no such list, or the list names
+        no such request."""
+        version = self.pins.get(world_id).get(pack)
+        if version is None:
+            raise ValueError(f"the world does not pin {pack}")
+        # A request id and a connector name are plain words, as a pin's names are (Worlds stores
+        # no other): said here, by name, before the pack's list is read.
+        if odd := sorted(w for kv in fills.items() for w in kv if not VERSION.fullmatch(w)):
+            raise ValueError(
+                f"not a request id or a connector name: {', '.join(map(repr, odd))}"
+                " (letters, digits, . _ + -, at most 64)"
+            )
+        known = self.packs.requests(pack, version, file)
+        if known is None:
+            raise ValueError(f"{pack} {version} has no list of requests at {file}")
+        if unknown := sorted(set(fills) - set(known)):
+            raise ValueError(
+                f"{pack} {version} has no request named {', '.join(unknown)}"
+                f" (its list has: {', '.join(known) or 'none'})"
+            )
+        table = {**self.pins.requests(world_id), pack: {"file": file, "fills": dict(fills)}}
+        self.pins.set_requests(world_id, table)
+
+    def brief_lines(self, world_id: str, lent: Collection[str]) -> list[str]:
+        """What a Build Session's brief says of the world's pinned Skill Packs, generated: where
+        each one is, and for each request in the world's table that the pinned version's list
+        names and whose connector is among `lent` (the connectors lent to the stage), which
+        connector fills it. Facts only. A world with no pin gets none."""
+        lines = []
+        table = self.pins.requests(world_id)
+        for pack, version in sorted(self.pins.get(world_id).items()):
+            folder = self.packs.folder(pack, version)
+            if not folder.is_dir():
+                continue
+            lines.append(
+                f"The Skill Pack {pack} {version} is at {folder.resolve()}: yours to read,"
+                " its scripts yours to run."
+            )
+            entry = table.get(pack, {})
+            known = self.packs.requests(pack, version, entry.get("file", "")) or []
+            lines += [
+                f"Its request {request} is filled by the connector {connector}."
+                for request, connector in sorted(entry.get("fills", {}).items())
+                if request in known and connector in lent
+            ]
+        return lines
 
     # Skills
 
@@ -178,7 +252,7 @@ class Learning:
         it is archived already."""
         if name in self.storage.archived(world_id):
             raise ValueError(f"{name} is already archived")
-        if name not in {s.name for s in self.files.list(world_id)}:
+        if name not in {s.name for s in self.files.list(world_id, self.storage.archived(world_id))}:
             raise KeyError(f"the world has no skill named {name}")
         at = _now()
         event = Event.new("skill.archived", world_id=world_id, payload={"name": name, "at": at})
@@ -193,9 +267,7 @@ class Learning:
         event = Event.new("skill.restored", world_id=world_id, payload={"name": name})
         if not self.storage.restore(world_id, name, event):
             raise ValueError(f"{name} is not archived")
-        if not self.files.pack_of(world_id, name):  # a pack skill's namesake stays set aside
-            self.files.restore(world_id, name)
-        self.sync(world_id)
+        self.sync(world_id)  # its own folder is back, unless a pack skill of its name sets it aside
         return self._skill(world_id, name)
 
     def _skill(self, world_id: str, name: str, archived: bool = False) -> Skill:
@@ -352,7 +424,9 @@ class Learning:
     ) -> Proposal:
         """Approve the proposal, writing its skill (as edited to `content` when given) as a new
         version of the world's skills, or reject it with `note` saying why. An upstream suggestion
-        (a change to a Skill Pack's skill) is only recorded as decided. Raises KeyError for
+        (a change to a Skill Pack's skill) is only recorded as decided, and so is one approved
+        after a pack with a skill of its name was pinned: it becomes an upstream suggestion for
+        that pack. Raises KeyError for
         an unknown proposal, ValueError when it was decided already or the edited skill is not
         loadable. The run's gate is Runs' to answer."""
         proposal = self.storage.get_proposal(proposal_id)
@@ -361,11 +435,14 @@ class Learning:
         if proposal.status != "pending":
             raise ValueError(f"the proposal was already {proposal.status}")
         note = note.strip()
+        pack = None
         if approve and proposal.skill is not None and proposal.pack is None:
             skill = proposal.skill
-            if skill.action == "retired":
+            # A pack's skill since the proposal was made: nothing is written, it goes upstream.
+            pack = self.files.pack_of(proposal.world_id, skill.name)
+            if pack is None and skill.action == "retired":
                 self.retire_skill(proposal.world_id, skill.name, proposal.run_id, note)
-            else:
+            elif pack is None:
                 text = content if content is not None else skill.content
                 self.write_skill(proposal.world_id, skill.name, text, proposal.run_id, note)
         status = "approved" if approve else "rejected"
@@ -375,10 +452,15 @@ class Learning:
             run_id=proposal.run_id,
             payload={"id": proposal_id, "status": status, "note": note},
         )
-        decided = self.storage.decide_proposal(proposal_id, status, note, _now(), event)
+        decided = self.storage.decide_proposal(proposal_id, status, note, _now(), event, pack)
         if decided is None:
             raise ValueError("the proposal was decided meanwhile")
         return decided
+
+    def suggestions(self) -> list[Proposal]:
+        """Every world's upstream suggestions, pending or approved, oldest first: what there is
+        to take to the packs' own repos."""
+        return self.storage.suggestions()
 
     def delete_world(self, world_id: str) -> None:
         self.storage.delete_world(world_id)

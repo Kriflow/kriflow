@@ -415,6 +415,9 @@ def test_a_build_session_reads_the_worlds_pinned_skill_pack_and_no_other_version
     for tag in ("v1", "v2"):
         assert client.post("/api/skill-packs", json={"source": str(repo), "tag": tag}).is_success
     assert client.put(f"/api/skill-packs/craft/pins/{w}", json={"version": "v1"}).is_success
+    # none of its skills loads in this World, and the pinned pack is the session's to read still
+    for skill in ("hooks", "pacing"):
+        assert client.post(f"/api/worlds/{w}/skills/{skill}/archive").is_success
     v1, v2 = tmp_path / "skill-packs/craft/v1", tmp_path / "skill-packs/craft/v2"
     script.scripts = [
         [
@@ -443,3 +446,45 @@ def test_a_build_session_reads_the_worlds_pinned_skill_pack_and_no_other_version
         str(p).startswith(str(tmp_path.resolve() / "skill-packs")) for p in files["allowWrite"]
     )
     assert (v1 / "CONVENTIONS.md").read_text() == "Shots are numbered.\n"
+
+
+def test_the_brief_says_where_the_pinned_pack_is_and_which_lent_connector_fills_which_request(
+    running: TestClient, script: Script, tmp_path: Path
+) -> None:
+    """Issue 634: generated lines, from the pin, the pack's own list of requests and the World's
+    request table, for the connectors lent to this stage only. No pin, no lines."""
+    from kriflow_learning.fake import pack_repo
+
+    client = running
+    repo = pack_repo(tmp_path / "src" / "craft")
+    assert client.post("/api/skill-packs", json={"source": str(repo), "tag": "v1"}).is_success
+    prompts = []
+    for pinned, flow in [
+        (False, FLOW),
+        (True, FLOW),  # nothing lent: the path alone
+        (True, FLOW.replace("brief: Big letters.}", "brief: Big letters., tools: [draft]}")),
+    ]:
+        w = client.post("/api/worlds", json={"name": "Pages"}).json()["id"]
+        if pinned:
+            pin = client.put(f"/api/skill-packs/craft/pins/{w}", json={"version": "v1"})
+            assert pin.is_success
+            table = {"file": "requests.json", "fills": {"render": "draft"}}
+            assert client.put(f"/api/skill-packs/craft/requests/{w}", json=table).is_success
+        script.scripts = [[Say("Done.")]]
+        assert client.post(f"/api/worlds/{w}/connectors", json=DRAFT).status_code == 201
+        assert client.put(f"/api/worlds/{w}/packages/sketch", json={"version": "1.0.0"}).is_success
+        saved = client.post(f"/api/worlds/{w}/workflows", json={"yaml": flow})
+        run = client.post(f"/api/workflows/{saved.json()['workflow_id']}/runs", json={}).json()
+        at = f"/api/runs/{run['id']}"
+        until(lambda at=at: client.get(at).json()["status"] in ("done", "failed"))
+        assert client.get(at).json()["status"] == "done"
+        prompts.append(script.prompts[-1])
+    none, path_only, filled = prompts
+    where = (
+        f"The Skill Pack craft v1 is at {(tmp_path / 'skill-packs/craft/v1').resolve()}:"
+        " yours to read, its scripts yours to run."
+    )
+    fills = "Its request render is filled by the connector draft."
+    assert "Skill Pack" not in none and "is filled by" not in none
+    assert where in path_only and "is filled by" not in path_only
+    assert f"{where}\n{fills}\nThe operator's brief: Big letters." in filled

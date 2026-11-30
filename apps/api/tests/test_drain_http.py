@@ -2,6 +2,8 @@
 event streams cannot hold the stop past uvicorn's graceful-shutdown timeout. Also pins what an
 interrupted publish leaves today (the spec's open questions 3 and 4)."""
 
+import contextlib
+import io
 import json
 import threading
 import time
@@ -163,7 +165,6 @@ def test_a_drain_needs_a_session_or_a_token_of_the_whole_server(guarded: FastAPI
 def test_the_console_script_drives_the_drain_with_a_token(
     guarded: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from kriflow_api import drain
 
@@ -181,8 +182,11 @@ def test_the_console_script_drives_the_drain_with_a_token(
         monkeypatch.setenv("KRIFLOW_API_TOKEN", made.json()["token"])
 
         def said(*args: str) -> dict:
-            drain.main(list(args))
-            return json.loads(capsys.readouterr().out)
+            # Not capsys: it swaps stderr too, for a stream that closes with the test, and the
+            # app launching here would leave its log handler on it for every later launch.
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                drain.main(list(args))
+            return json.loads(out.getvalue())
 
         assert said("start", "--seconds", "90")["state"] == "drained"
         assert said("status")["seconds_left"] <= 90

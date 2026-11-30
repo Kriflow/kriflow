@@ -57,6 +57,54 @@ def test_the_build_sessions_bash_reads_and_writes_its_build_folder_and_nothing_e
     assert script.read_text() == "# Script\n"
 
 
+@pytest.mark.skipif(not (SANDBOX and shutil.which("node")), reason="no OS sandbox here")
+def test_the_build_sessions_bash_reads_the_pinned_skill_pack_runs_its_scripts_and_no_more(
+    tmp_path: Path,
+) -> None:
+    """Issue 634: the Skill Pack rules on the OS sandbox itself. The pinned install is readable
+    and its scripts run; another version (a `..` hop to it too), another World and the shared
+    skills folder are not readable, and nothing in the pinned install can be written or removed."""
+    data = tmp_path / "data"
+    world, other = data / "worlds/w", data / "worlds/w2/notes.md"
+    folder = world / "runs/r/video/build"
+    folder.mkdir(parents=True)
+    other.parent.mkdir(parents=True)
+    other.write_text("theirs\n")
+    (data / "skills/cite").mkdir(parents=True)
+    (data / "skills/cite/SKILL.md").write_text("shared\n")
+    for version in ("v1", "v1.1"):
+        pack = data / "skill-packs/craft" / version
+        (pack / "scripts").mkdir(parents=True)
+        (pack / "CONVENTIONS.md").write_text(f"{version} rules\n")
+        (pack / "scripts/check.sh").write_text("echo ok\n")
+    v1, v11 = (data / "skill-packs/craft/v1").resolve(), (data / "skill-packs/craft/v1.1").resolve()
+    (world / "skill-packs").mkdir()  # the marker Learning's sync leaves for a pin
+    (world / "skill-packs/craft").symlink_to(v1, target_is_directory=True)
+    rules = build.sandbox(folder, world, data, data / "npm-cache", [])["filesystem"]
+    (data / "npm-cache").mkdir()
+
+    def bash(command: str) -> subprocess.CompletedProcess[str]:
+        args = json.dumps([rules, str(folder.resolve()), command])
+        node = ["node", "--input-type=module", "-e", RUN % RUNTIME, args]
+        return subprocess.run(node, capture_output=True, text=True, timeout=60)
+
+    read = bash(f"cat {v1}/CONVENTIONS.md && sh {v1}/scripts/check.sh")
+    assert read.returncode == 0 and read.stdout == "v1 rules\nok\n", read
+    for denied in (
+        f"cat {v11}/CONVENTIONS.md",  # installed, not pinned
+        f"cat {v1}/../v1.1/CONVENTIONS.md",
+        f"cat {other.resolve()}",
+        f"cat {(data / 'skills/cite/SKILL.md').resolve()}",
+        f"echo x > {v1}/CONVENTIONS.md",
+        f"echo x > {v1}/new.md",
+        f"rm {v1}/scripts/check.sh",
+    ):
+        done = bash(denied)
+        assert done.returncode != 0 and "rules" not in done.stdout, (denied, done)
+    assert (v1 / "CONVENTIONS.md").read_text() == "v1 rules\n"
+    assert (v1 / "scripts/check.sh").is_file() and not (v1 / "new.md").exists()
+
+
 @pytest.mark.skipif(
     not (SANDBOX and shutil.which("node") and shutil.which("pnpm")), reason="no sandbox or pnpm"
 )
