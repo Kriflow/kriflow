@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 from test_learning import SHARED, WORLD, FakeAsk, run_event, sent_back, write_shared
 
-from kriflow_learning import SESSION, Learning, PackError, PackSkill, SkillPacks
+from kriflow_kernel import SESSION_FILL
+from kriflow_learning import Learning, PackError, PackSkill, SkillPacks
 from kriflow_learning.fake import (
     CUTS,
     HOOKS,
@@ -238,6 +239,22 @@ def test_a_pack_with_no_marketplace_manifest_has_its_top_level_skills_only(
     )
     release(repo, "v1")
     assert learning.packs.install(str(repo), "v1").skills == ["hooks"]
+
+
+def test_a_pack_with_no_manifest_whose_skills_sit_in_a_plugin_folder_says_why_it_lists_none(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An install made before the manifest was read (`shorts/skills/...`, no marketplace.json)
+    lists no skills now: the log says so, so a World's lost skills are never silent."""
+    from kriflow_learning.packs import find_skills
+
+    put(tmp_path, {"shorts/skills/cuts/SKILL.md": CUTS})
+    assert find_skills(tmp_path) == {}
+    assert ".claude-plugin/marketplace.json" in caplog.text
+    caplog.clear()
+    put(tmp_path, {"skills/hooks/SKILL.md": HOOKS})
+    assert list(find_skills(tmp_path)) == ["hooks"]
+    assert not caplog.text
 
 
 def test_a_private_repo_token_reaches_git_by_its_environment_only(tmp_path: Path) -> None:
@@ -694,7 +711,9 @@ def test_a_request_the_session_fills_itself_and_the_line_an_agent_with_no_shell_
     release(repo, "v3")
     learning.packs.install(str(repo), "v3")
     learning.pin_pack(WORLD, "craft", "v3")
-    learning.set_requests(WORLD, "craft", "requests.json", {"captions": SESSION, "render": "r"})
+    learning.set_requests(
+        WORLD, "craft", "requests.json", {"captions": SESSION_FILL, "render": "r"}
+    )
     v3 = (tmp_path / "skill-packs/craft/v3").resolve()
     where = f"The Skill Pack craft v3 is at {v3}: yours to read"
     itself = "Its request captions is filled by this session itself, with the pack's own skills."

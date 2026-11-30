@@ -25,8 +25,6 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from kriflow_kernel import SESSION_FILL
-
 PACKS = "skill-packs"
 SKILL_FILE = "SKILL.md"
 MARKETPLACE = ".claude-plugin/marketplace.json"
@@ -35,9 +33,6 @@ VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 """A tag as a folder name: never an option, never a path."""
 GIT_SECONDS = 300
 log = logging.getLogger(__name__)
-SESSION = SESSION_FILL
-"""A request table's fill that names no connector: the session fills the request itself, with
-the pack's own skills in its own shell. No connector may take the name (Connectors refuses it)."""
 
 
 class PackError(ValueError):
@@ -175,6 +170,11 @@ def find_skills(tree: Path) -> dict[str, list[Path]]:
         for path in sorted(folder.glob(f"skills/*/{SKILL_FILE}")):
             if path.is_file() and not path.parent.name.startswith("."):
                 found.setdefault(path.parent.name, []).append(path.parent)
+    if not found and folders == [tree] and next(tree.glob(f"*/skills/*/{SKILL_FILE}"), None):
+        # the layout of a pack made before the manifest was read: say why it lost its skills
+        log.warning(
+            "Skill Pack at %s lists no skills: a plugin folder's skills need %s", tree, MARKETPLACE
+        )
     return found
 
 

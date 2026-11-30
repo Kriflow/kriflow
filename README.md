@@ -1659,7 +1659,8 @@ ks suggestions                                   # GET  /api/skill-packs/suggest
   <request>=<connector> ...` sets the World's request table for a pack it pins: where that list
   is in the install, and which connector fills which request in this World, or `session`, which
   says the session fills it itself with the pack's own skills in its own shell (so no
-  connector may be named `session`: adding or enabling one is refused), replaced whole
+  connector may be named `session`: adding or enabling one is refused, and a connector given
+  that name before the reservation must be renamed), replaced whole
   (422 when the World does not pin the pack, the pinned version has no such file, or the list
   has no such request). It is one of the World's settings (`skill_pack_requests`), changed only
   here, and dropped for a pack on unpin. A Build Session's prompt then carries generated lines,

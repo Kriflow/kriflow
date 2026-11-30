@@ -21,7 +21,7 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from kriflow_kernel import Event, new_id
+from kriflow_kernel import SESSION_FILL, Event, new_id
 from kriflow_learning.model import (
     ACTIONS,
     SKILL_NAME,
@@ -32,7 +32,7 @@ from kriflow_learning.model import (
     SkillVersion,
     WorkflowSuggestion,
 )
-from kriflow_learning.packs import SESSION, VERSION, PackError, SkillPack, SkillPacks
+from kriflow_learning.packs import VERSION, PackError, SkillPack, SkillPacks
 from kriflow_learning.ports import Ask, MemoryPins, Pins, Requests, Storage
 from kriflow_learning.retro import (
     RECURRENCE,
@@ -58,7 +58,6 @@ __all__ = [
     "MIGRATIONS",
     "RECURRENCE",
     "RETRO_SCHEMA",
-    "SESSION",
     "SKILL_NAME",
     "Ask",
     "Evidence",
@@ -172,7 +171,7 @@ class Learning:
         """Set the world's request table for a pack it pins: `file`, the pack's machine-readable
         list of the requests its skills make (JSON or YAML, a path in the install, with `#<key>`
         after it when the list is under that top-level key and not `requests`), and `fills`,
-        request id to connector name or SESSION (the session fills it itself), replaced whole.
+        request id to connector name or SESSION_FILL (the session fills it itself), replaced whole.
         Raises ValueError, changing nothing, when the world does not pin the pack, the pinned
         version has no such list, or the list names no such request."""
         version = self.pins.get(world_id).get(pack)
@@ -200,7 +199,7 @@ class Learning:
         """What a session's prompt says of the world's pinned Skill Packs, generated: where each
         one is, and for each request in the world's table that the pinned version's list names,
         how it is filled: by the connector, when it is among `lent` (the connectors lent to the
-        stage), or by the session itself (SESSION) when it has a `shell`. A session with no
+        stage), or by the session itself (SESSION_FILL) when it has a `shell`. A session with no
         `shell` (swarm, planner, judge) is not told the scripts are its to run. Facts only. A
         world with no pin gets none."""
         lines = []
@@ -218,12 +217,12 @@ class Learning:
             for request, fill in sorted(entry.get("fills", {}).items()):
                 if request not in known:
                     continue
-                if fill == SESSION and shell:
+                if fill == SESSION_FILL and shell:
                     lines.append(
                         f"Its request {request} is filled by this session itself, with the"
                         " pack's own skills."
                     )
-                elif fill != SESSION and fill in lent:
+                elif fill != SESSION_FILL and fill in lent:
                     lines.append(f"Its request {request} is filled by the connector {fill}.")
         return lines
 

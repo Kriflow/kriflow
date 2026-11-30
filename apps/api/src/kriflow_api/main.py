@@ -784,11 +784,12 @@ def create_app(
             # it renders with (a preview, never the render) and every package `params.tools`
             # names, whole, as a swarm stage's.
             render, lent = session.get("connector", package.name), list(params.get("tools") or [])
-            for name in dict.fromkeys([render, *lent]):
-                if registry.find(run.world_id, name, recorded) is None:
+            enabled = {n: registry.find(run.world_id, n, recorded) for n in [render, *lent]}
+            for name, connector in enabled.items():
+                if connector is None:
                     raise ConnectorError(f"{package.name} needs {name}, not enabled for this world")
             # The install it renders with is its to read and run, read-only.
-            renders = registry.find(run.world_id, render, recorded)
+            renders = enabled[render]
             installs = {render: Path(renders.folder)} if renders and renders.folder else {}
             named = [render] if session.get("tools") else []
             servers = registry.agent_servers(
