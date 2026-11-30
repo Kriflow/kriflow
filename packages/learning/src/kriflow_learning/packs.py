@@ -48,13 +48,14 @@ class SkillPack:
 
 def git_env(source: str, token: str | None) -> dict[str, str]:
     """git's environment for a clone: none of the operator's git config, no prompt, an empty
-    HOME, only https and local paths. `token` (a private repo's access token) reaches git here
-    and nowhere else, as a basic-auth header for the source's host only: never on a command
-    line, never written to disk."""
+    HOME, only https and, for a local source, local paths. `token` (a private repo's access
+    token) reaches git here and nowhere else, as a basic-auth header for the source's host only
+    (a submodule on another host is fetched without it): never on a command line, never written
+    to disk."""
     env = {"PATH": os.environ.get("PATH", ""), "LANG": "C", "GIT_TERMINAL_PROMPT": "0"}
     env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-    env |= {"GIT_ALLOW_PROTOCOL": "https:file"}
     url = urlsplit(source)
+    env |= {"GIT_ALLOW_PROTOCOL": "https" if url.scheme == "https" else "https:file"}
     if token and url.scheme == "https":
         basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
         env |= {
@@ -95,6 +96,33 @@ def _source(source: str) -> str:
     return source
 
 
+def _submodules(env: dict[str, str], repo: Path) -> None:
+    """Fetch the submodules of the checkout `repo`, and theirs, at the commits it pins, so a
+    link into one resolves. Raises PackError for a submodule whose URL is neither https nor a
+    path relative to its parent's: no ssh, no local path a remote pack names."""
+    modules = repo / ".gitmodules"
+    if modules.is_symlink() or not modules.is_file():
+        return
+    listed = _git(env, "config", "--file", str(modules), "--list", "-z")
+    found = [entry.partition("\n")[::2] for entry in listed.split("\0") if entry]
+    for key, value in found:
+        url = urlsplit(value)
+        https = url.scheme == "https" and not (url.username or url.password)
+        if key.endswith(".url") and not (https or value.startswith(("./", "../"))):
+            raise PackError(
+                f"a submodule's URL is https (no credentials in it) or a relative path: {value}"
+            )
+    update = ["-C", str(repo), "submodule", "--quiet", "update", "--init"]
+    try:
+        _git(env, *update, "--depth", "1")
+    except PackError:  # a host that does not serve the pinned commit alone: take the history
+        _git(env, *update)
+    for key, value in found:
+        inside = (repo / value).resolve().is_relative_to(repo.resolve())
+        if key.endswith(".path") and inside and (repo / value / ".git").is_file():
+            _submodules(env, repo / value)
+
+
 def find_skills(tree: Path) -> dict[str, list[Path]]:
     """Every skill folder in a pack's tree by name: the parents of `skills/<name>/SKILL.md`."""
     # ponytail: walks the whole tree on each call; write an index beside the install if a pack
@@ -123,9 +151,9 @@ def request_ids(listed: object) -> list[str]:
 
 
 def _check(tree: Path) -> None:
-    """Raise PackError for two skills with one name, or a link that leaves the tree: a reader
-    allowed the pack's folder must never follow one out of it. `tree` is named as the install
-    will be, so a link resolves here as it will there."""
+    """Raise PackError for two skills with one name, a link that leaves the tree (a reader
+    allowed the pack's folder must never follow one out of it) or a link to nothing. `tree` is
+    named as the install will be, so a link resolves here as it will there."""
     root = tree.resolve()
     for folder, dirs, files in os.walk(tree):
         for name in [*dirs, *files]:
@@ -140,6 +168,8 @@ def _check(tree: Path) -> None:
                 inside = False
             if not inside:
                 raise PackError(f"{path.relative_to(tree)} is a link out of the pack")
+            if not path.exists():
+                raise PackError(f"{path.relative_to(tree)} is a link to nothing in the pack")
     for name, folders in find_skills(tree).items():
         if len(folders) > 1:
             where = ", ".join(str(f.relative_to(tree)) for f in folders)
@@ -159,7 +189,8 @@ class SkillPacks:
         """Install the pack at `source` (an https git URL or a local repo's folder) at the tag
         `tag`, as `name` (the repo's name when left out). Raises PackError, leaving nothing
         behind, for a tag the repo lacks (a branch is not a release), a version installed
-        already, two skills with one name or a link out of the pack."""
+        already, two skills with one name, a link out of the pack or a link to nothing in it.
+        The pack's submodules come with it, at the commits the tag pins."""
         if not VERSION.fullmatch(tag):
             raise PackError(f"not a tag: {tag!r}")
         url = _source(source)
@@ -187,7 +218,12 @@ class SkillPacks:
                 commit = _git(env, "-C", str(tree), "rev-parse", "--verify", "--quiet", ref)
             except PackError as exc:  # a branch of that name: not a release
                 raise PackError(f"{source} has no tag {tag}") from exc
-            shutil.rmtree(tree / ".git")  # the release's tree, not its history or its remote
+            _submodules(env, tree)
+            for meta in sorted(tree.rglob(".git")):  # the trees, not their history or remotes
+                if meta.is_dir():
+                    shutil.rmtree(meta)
+                else:
+                    meta.unlink()
             _check(tree)
             final.parent.mkdir(exist_ok=True)
             tree.rename(final)
