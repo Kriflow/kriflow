@@ -6,8 +6,9 @@ Swarm agents have no shell. A build session does, inside its build folder only: 
 sandbox (Seatbelt on macOS, bubblewrap on Linux) runs every Bash command with no way out
 (`allowUnsandboxedCommands: false`, `failIfUnavailable`), writes limited to the build folder, the
 npm cache, the pnpm store and a uv cache of its own, reads of the data directory denied except
-those, the stage's own world (its read-only `assets/` included) and the Skill Packs that world
-pins (`packs`, read-only, scripts included), and network limited to the domains the package
+those, the stage's own world (its read-only `assets/` included), the Skill Packs that world
+pins (`packs`, read-only, scripts included) and the install of the package it renders with
+(`installs`, read-only, its programs runnable), and network limited to the domains the package
 declares (`permissions.network`). The PreToolUse hooks enforce the same path rules on the file
 tools, so a sandbox that is off or misconfigured still cannot write outside the folder or read the
 data directory's `.env`; for Bash they refuse an unsandboxed command and, as a tripwire, one that
