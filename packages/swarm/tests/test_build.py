@@ -246,6 +246,16 @@ def test_the_hooks_keep_every_file_tool_in_the_folder(board: SqliteStorage, data
         # A hop out that is quoted, or that the shell puts together.
         ("Bash", {"command": 'cat {build}/"../../../../../w2/x"'}, True),
         ("Bash", {"command": "cat {build}/$(echo ..)/../../w2/x"}, True),
+        ("Bash", {"command": "cat {build}/$(echo ..)/x"}, True),
+        # A hop after a line the shell joins, and a glob that can match `..`.
+        ("Bash", {"command": "cat {build}\\\n/../../../../../w2/x"}, True),
+        ("Bash", {"command": "cat {build}/src\\\n/main.ts"}, False),
+        ("Bash", {"command": "cat {build}/.?/.?/.?/.?/.?/w2/x"}, True),
+        ("Bash", {"command": "ls {build}/.*"}, True),
+        ("Bash", {"command": "ls {build}/src/*.ts {build}/.*.swp {build}/?"}, False),
+        # A git range is no hop, whatever the shell puts in the path beside it.
+        ("Bash", {"command": "cd {build} && git log HEAD~2..HEAD -- {build}/$f"}, False),
+        ("Bash", {"command": "X=..; cat {build}/$X/$X/$X/$X/$X/w2/x"}, True),
         ("Glob", {"pattern": "a/../../v10/*"}, True),
         ("Glob", {"pattern": "src/**/*.ts"}, False),
     ],
@@ -522,6 +532,10 @@ def test_a_build_reads_the_pinned_skill_pack_and_runs_its_scripts_and_writes_not
     # still, and a skill link into another version makes nothing readable.
     (world / "skills/hooks").unlink()
     (world / "skills/cuts").symlink_to(v2 / "shorts/skills/hooks", target_is_directory=True)
+    assert build.packs(world, tmp_path) == [v1.resolve()]
+    assert refused("Read", {"file_path": str(v2 / "CONVENTIONS.md")})
+    # A second marker under another name, to a version the world does not pin, is not one.
+    (world / "skill-packs/other").symlink_to(v2, target_is_directory=True)
     assert build.packs(world, tmp_path) == [v1.resolve()]
     assert refused("Read", {"file_path": str(v2 / "CONVENTIONS.md")})
 

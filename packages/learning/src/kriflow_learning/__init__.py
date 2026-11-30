@@ -138,7 +138,9 @@ class Learning:
 
     def uninstall_pack(self, pack: str, version: str) -> SkillPack:
         """Remove one installed version of the pack from the box. Raises ValueError, removing
-        nothing, while any world pins it; KeyError when it is not installed."""
+        nothing, while any world pins it; KeyError when it is not installed. No lock between the
+        check and the removal: one operator, and a pin on an install that is gone loads nothing
+        and breaks nothing (the sync)."""
         by = sorted(w for w, pins in self.pins.all().items() if pins.get(pack) == version)
         if by:
             raise ValueError(
@@ -150,6 +152,11 @@ class Learning:
     def set_aside(self, world_id: str) -> list[Skill]:
         """The world's own skills a pinned pack's skill of the same name set aside."""
         return self.files.list_set_aside(world_id, self.storage.archived(world_id))
+
+    def spare_skills(self, world_id: str) -> list[str]:
+        """Second copies of a set-aside or archived skill kept on disk as `<name>.<n>`: never
+        loaded, never restored, the operator's to look at."""
+        return self.files.spare(world_id)
 
     def _repin(self, world_id: str, pins: dict[str, str]) -> None:
         self.pins.set(world_id, pins)

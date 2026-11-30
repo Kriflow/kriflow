@@ -2,11 +2,11 @@
 `<data>/skill-packs/<pack>/<version>/` and loaded by the Worlds that pin them.
 
 An install is a git repo's tree at a tag, whole and unchanged, so a skill's relative references
-to its own files and to the pack's shared files keep working. Kriflow treats the tree as opaque:
-a pack's skills are every `skills/<name>/SKILL.md` found in it, at any depth, and nothing else in
-it is read, but the list of requests a World's table names (`requests`). Versions sit side by
-side; an installed version is never written again, and the commit its tag pointed at is kept
-beside it, in `<pack>/.<version>.json`, never in the tree.
+to its own files and to the pack's shared files keep working. Kriflow reads two things in the
+tree and no more: where its skills are, every `skills/<name>/SKILL.md` at any depth, and the ids
+in the one list of requests a World's table names (`requests`). All else in it is opaque.
+Versions sit side by side; an installed version is never written again, and the commit its tag
+pointed at is kept beside it, in `<pack>/.<version>.json`, never in the tree.
 """
 
 import base64
@@ -108,13 +108,12 @@ def find_skills(tree: Path) -> dict[str, list[Path]]:
 
 def request_ids(listed: object) -> list[str]:
     """The request ids in a pack's machine-readable list, read as data and nothing more: the
-    list is the document itself or any list one level into it, and a request is a string or a
-    mapping whose `id`, `name` or `request` is one."""
-    lists = [listed] if isinstance(listed, list) else []
+    list is the document itself or, in a mapping, its `requests`, and a request is a string or
+    a mapping whose `id`, `name` or `request` is one. Any other list in the file is not read."""
     if isinstance(listed, dict):
-        lists = [v for v in listed.values() if isinstance(v, list)]
+        listed = listed.get("requests")
     found = []
-    for item in (i for one in lists for i in one):
+    for item in listed if isinstance(listed, list) else ():
         if isinstance(item, dict):
             item = next((item[k] for k in ("id", "name", "request") if k in item), None)
         if isinstance(item, str):

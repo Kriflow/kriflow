@@ -357,9 +357,11 @@ def test_a_second_folder_of_a_set_aside_name_never_replaces_the_copy_kept(
     assert (kept / "hooks.1/SKILL.md").read_text() == "first by hand"
     assert (kept / "hooks.2/SKILL.md").read_text() == "second by hand"
     assert [r.getMessage().rsplit("/", 1)[1] for r in caplog.records] == ["hooks.1", "hooks.2"]
+    assert learning.spare_skills(WORLD) == ["hooks.1", "hooks.2"]  # listed, not only logged
     learning.unpin_pack(WORLD, "craft")
     assert (world / "skills/hooks/SKILL.md").read_text() == OWN  # the original is what returns
     assert (kept / "hooks.1").is_dir() and (kept / "hooks.2").is_dir()  # kept, never loaded
+    assert learning.spare_skills(WORLD) == ["hooks.1", "hooks.2"]
     assert loaded(learning) == [("hooks", "world", None)]
 
 
@@ -409,6 +411,14 @@ def test_each_pinned_pack_has_one_marker_link_whatever_skills_the_world_loads(
     assert (marks / ".craft.1/note.md").read_text() == "mine"
     learning.unpin_pack(WORLD, "craft")
     assert [m.name for m in marks.iterdir()] == [".craft.1"]
+    # A plain file where the marker folder goes is moved aside too, and the sync goes on.
+    marks.rename(marks.with_name("was"))
+    marks.write_text("mine")
+    learning.sync(WORLD)  # no pin: left alone
+    assert marks.read_text() == "mine"
+    learning.pin_pack(WORLD, "craft", "v1")
+    assert (marks / "craft").resolve() == v1.resolve()
+    assert marks.with_name(".skill-packs.1").read_text() == "mine"
 
 
 def test_an_install_records_the_tags_commit_and_a_moved_tag_is_said_plainly(
@@ -523,3 +533,17 @@ def test_brief_lines_state_where_the_pack_is_and_which_lent_connector_fills_whic
     ]
     learning.unpin_pack(WORLD, "craft")
     assert learning.brief_lines(WORLD, ["sketch"]) == [] and learning.requests(WORLD) == {}
+
+
+def test_only_the_list_of_requests_is_read_for_request_ids() -> None:
+    from kriflow_learning.packs import request_ids
+
+    assert request_ids(["render", {"id": "voice"}, {"name": "cut"}, {"request": "mix"}, 3]) == [
+        "render",
+        "voice",
+        "cut",
+        "mix",
+    ]
+    listed = {"requests": ["render"], "authors": ["anna"], "tags": [{"name": "x"}]}
+    assert request_ids(listed) == ["render"]  # no other list in the file is a request
+    assert request_ids({"authors": ["anna"]}) == [] and request_ids("render") == []

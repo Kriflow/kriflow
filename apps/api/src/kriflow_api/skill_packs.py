@@ -53,7 +53,8 @@ class RequestTable(BaseModel):
 @dataclass(frozen=True)
 class WorldPins:
     """Which version of each Skill Pack a World is on, the World's own skills those packs set
-    aside (kept on disk, not loaded, back on unpin), and its request table: for each pack,
+    aside (kept on disk, not loaded, back on unpin; a `<name>.<n>` among them is a second copy
+    someone made by hand, kept and never restored), and its request table: for each pack,
     where its list of requests is and which connector fills which here."""
 
     world_id: str
@@ -93,7 +94,7 @@ def router(learning: Learning, worlds: Worlds) -> APIRouter:
     api = APIRouter(prefix=PATH, tags=["skill packs"])
 
     def pins_of(world: World) -> WorldPins:
-        aside = [s.name for s in learning.set_aside(world.id)]
+        aside = [s.name for s in learning.set_aside(world.id)] + learning.spare_skills(world.id)
         table = dict(world.skill_pack_requests)
         return WorldPins(world.id, world.name, dict(world.skill_packs), aside, table)
 

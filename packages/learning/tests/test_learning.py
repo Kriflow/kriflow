@@ -2,6 +2,7 @@
 versions and files, shared skills linked in with the world winning, the retro's proposal and
 its approval or rejection."""
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,22 @@ def test_skill_versions_land_as_files_the_world_loads_and_shared_ones_link_in(
         ("hooks", "shared", None),
     ]
     assert not (world_skills / "cite").exists()
+
+    # A shared skill that is itself a link elsewhere is linked by its shared path, so it too is
+    # dropped when it leaves the shared folder, and follows when it is pointed somewhere new.
+    for name in ("ext", "ext2"):
+        (tmp_path / "elsewhere" / name).mkdir(parents=True)
+        (tmp_path / "elsewhere" / name / "SKILL.md").write_text(SHARED.replace("cite", "ext"))
+    (tmp_path / "skills" / "ext").symlink_to(tmp_path / "elsewhere" / "ext")
+    assert ("ext", "shared") in [(s.name, s.source) for s in learning.skills(WORLD)]
+    assert Path(os.readlink(world_skills / "ext")) == tmp_path / "skills" / "ext"
+    (tmp_path / "skills" / "ext").unlink()
+    (tmp_path / "skills" / "ext").symlink_to(tmp_path / "elsewhere" / "ext2")
+    learning.sync(WORLD)
+    assert (world_skills / "ext").resolve() == (tmp_path / "elsewhere" / "ext2").resolve()
+    (tmp_path / "skills" / "ext").unlink()
+    assert "ext" not in [s.name for s in learning.skills(WORLD)]
+    assert not (world_skills / "ext").is_symlink()
     learning.delete_world(WORLD)
     assert learning.versions(WORLD, "hooks") == []
 

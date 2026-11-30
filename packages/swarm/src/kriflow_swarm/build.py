@@ -16,6 +16,7 @@ composition root blanks them, and the sandbox unsets them and the model credenti
 command.
 """
 
+import fnmatch
 import os
 import re
 import sys
@@ -39,18 +40,26 @@ _TAIL = r"""(?![\w.+-])([^\s|;&)<>:]*)"""
 """After a readable folder's name in a Bash command: the name ends there (`v1` is not in `v1.1`
 or `v10`), and the rest of its path runs to a space or the shell's punctuation, quotes kept."""
 _SPELLED = re.compile(r"""['"\\]""")
+_HOP = re.compile(r"(?<![\w.^~])\.\.(?![\w.])")
+"""A `..` standing alone in a Bash command, as a path's hop does; `HEAD~2..HEAD` has none."""
 
 
 def _leaves(folder: Path, tail: str, command: str, roots: Sequence[Path]) -> bool:
     """Whether `folder` + `tail`, as a Bash command spells it, is a path out of every root.
     Resolved on disk with quotes and backslashes dropped, so `..`, a link on the way (the world's
     marker link to a pinned Skill Pack) and a hop spelled `"../x"` or `.\\.` all count. A tail
-    the shell puts together (`$`, a backtick, braces) cannot be read, so it leaves when the
-    command has a `..` to put in."""
-    if ("{" in tail and ".." in tail) or (set("$`") & set(tail.rstrip("`")) and ".." in command):
+    the shell puts together cannot be read, so it leaves: braces around a `..`, a glob that can
+    match `..` (`.?`, `.*`), and a `$` or a backtick when the command has a hop to put in."""
+    plain = _SPELLED.sub("", tail).rstrip("`")
+    globbed = any(
+        s.startswith(".") and set("*?[") & set(s) and fnmatch.fnmatchcase("..", s)
+        for s in plain.split("/")
+    )
+    built = set("$`") & set(tail.rstrip("`")) and _HOP.search(command)
+    if ("{" in tail and ".." in tail) or globbed or built:
         return True
     try:
-        target = Path(str(folder) + _SPELLED.sub("", tail).rstrip("`")).resolve()
+        target = Path(str(folder) + plain).resolve()
     except (OSError, RuntimeError, ValueError):  # a link loop, a name too long
         return True
     return not any(target.is_relative_to(r) for r in roots)
@@ -94,14 +103,15 @@ def packs(world_folder: Path, data_dir: Path) -> list[Path]:
     Learning leaves one marker link per pinned pack there, to `<data>/skill-packs/<pack>/
     <version>/`, whichever of the pack's skills the world loads. The whole install is the answer,
     so a skill's reference files and the pack's shared files and scripts come with it. Resolved,
-    and only a link to a version's folder itself counts; no packs folder or no marker gives
-    none."""
+    and only a link named as its pack, to a version's folder itself, counts; no packs folder or
+    no marker gives none."""
     root = (data_dir / PACKS).resolve()
     marks = world_folder / PACKS
     found = set()
     for link in marks.iterdir() if marks.is_dir() else ():
         target = link.resolve()
-        if link.is_symlink() and target.is_dir() and target.parent.parent == root:
+        named = link.name == target.parent.name  # one marker a pack: another name is not ours
+        if link.is_symlink() and target.is_dir() and target.parent.parent == root and named:
             found.add(target)
     return sorted(found)
 
@@ -202,7 +212,8 @@ def refusal(
     elif tool == "Bash":
         if input.get("dangerouslyDisableSandbox"):
             return "Bash runs only inside the sandbox."
-        command = str(input.get("command") or "")
+        # A backslash and a newline join two lines: gone, as the shell reads them.
+        command = str(input.get("command") or "").replace("\\\n", "")
         # Inside the data directory, but readable: gone from the text read on below, with the
         # rest of its path, unless that path leaves what is readable.
         roots = (build, world_folder, data_dir / SKILLS, *pinned)

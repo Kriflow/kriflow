@@ -906,7 +906,8 @@ Skill Packs, below), not off the skills it loads, so a pack with every skill arc
 that ships only shared files and scripts, is readable too. The Bash tripwire knows a readable
 folder by its whole name (`v1` is not `v1.1`), lets it be followed by the shell's punctuation
 (`cd <folder>; ls`), and refuses a path spelled in the command that leaves one, by `..`, quoted
-or not, or through a link such as a marker. It reads the command's text only: a write into a
+or not, across a joined line, by a glob that can match `..` (`.?`, `.*`), or through a link such
+as a marker. A marker counts only under its pack's name. It reads the command's text only: a write into a
 pinned install, or a path a variable or a script puts together, is the sandbox's to deny, and
 it does. The prompt also carries generated lines about each pinned pack: where it is, and which of
 the connectors lent to the stage fills which of the pack's requests (the World's request table,
@@ -1524,9 +1525,9 @@ proposal is decided.
 A Skill Pack is a pinned release of skills kept outside Kriflow, in a git repo of its own: one or
 more folders each holding `skills/<name>/SKILL.md`, beside whatever shared files the skills cite
 (conventions, lists, scripts). Kriflow installs a release once, a World pins the version it runs,
-and every agent of that World loads the pack's skills from that one install. Kriflow treats the
-tree as opaque: it finds the skill folders and reads nothing else, but the ids in a list of
-requests a World's table names (Requests, below). There is no page for this yet;
+and every agent of that World loads the pack's skills from that one install. Kriflow reads two
+things in the tree and no more: where the skill folders are, and the ids in the one list of
+requests a World's table names (Requests, below). All else in it is opaque. There is no page for this yet;
 the operator uses `kriflow-skill-packs` in the api container (it calls `/api/skill-packs`, with
 an API token of the whole server from the Tokens page in `KRIFLOW_API_TOKEN`), or the same
 endpoints from a signed-in session.
@@ -1570,7 +1571,8 @@ ks suggestions                                   # GET  /api/skill-packs/suggest
   `docker compose cp craft api:/data/sources/craft`, then `ks install /data/sources/craft v1.2.0`.
 - List answers `installed` (every version with the skills found in it and its `commit`) and
   `worlds` (each World's `pins`, pack to version, the names of its own skills a pack
-  `set_aside`, and its `requests` table). A new
+  `set_aside`, and its `requests` table). A `<name>.<n>` in `set_aside` is a second copy kept
+  in `archived-skills` (Precedence, below): never loaded or restored, yours to look at there. A new
   World pins nothing. The pin is one of the World's settings (`skill_packs` on
   `GET /api/worlds/<id>`), changed only by pin and unpin: the settings form does not take it.
 - Pin: refused with 422 when that version is not installed (the answer lists the ones that
@@ -1585,10 +1587,15 @@ ks suggestions                                   # GET  /api/skill-packs/suggest
   skill, or an install that vanished from disk, the next sync moves it back and it loads again.
   A sync never deletes or overwrites anything in `archived-skills`: a second folder of a
   set-aside (or archived) name that someone makes by hand in the skills folder is moved beside
-  the first as `<name>.1`, `<name>.2`, kept and never loaded.
-- A link in a World's skills folder is judged by where it leads, not how it is spelled: one
-  into the shared skills or the packs folder that is not the link the pins ask for is removed
-  at the next sync. A link made by hand to anywhere else stays.
+  the first as `<name>.1`, `<name>.2`, kept and never loaded, and named in the list answer's
+  `set_aside` for that World. Any other skill folder left in `archived-skills` whose name is
+  neither archived nor a pinned pack skill's is moved back by the next sync and loads as the
+  World's own, in place of a shared skill of that name.
+- A link in a World's skills folder is ours by how it is spelled or by where it leads: one
+  into the shared skills or the packs folder that does not lead where the shared folder and the
+  pins ask is removed at the next sync. The link Kriflow writes names the shared or pack
+  skill's own path, so a shared skill that is itself a link to a checkout elsewhere leaves the
+  Worlds when it leaves the shared folder. A link made by hand to anywhere else stays.
 - Nothing in a World edits a pack skill. `POST /api/worlds/<id>/skills` for one answers 422, and
   a Retro that proposes changing one records an upstream suggestion instead: the proposal with
   its evidence, its `pack` set, shown at the retro gate and in `proposal.md` as a suggestion for
@@ -1613,7 +1620,7 @@ ks suggestions                                   # GET  /api/skill-packs/suggest
   one of its skills, or when it ships none.
 - Requests: a pack may ship a machine-readable list of the requests its skills make of tools,
   a JSON or YAML file anywhere in its tree. Kriflow reads it as data and only for the ids: the
-  list is the document itself or any list one level into it, and a request is a string or an
+  list is the document itself or, in a mapping, its `requests`, and a request is a string or an
   object whose `id`, `name` or `request` is one. `ks requests <world id> <pack> <file>
   <request>=<connector> ...` sets the World's request table for a pack it pins: where that list
   is in the install, and which connector fills which request in this World, replaced whole

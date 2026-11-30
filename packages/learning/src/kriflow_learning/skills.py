@@ -11,11 +11,14 @@ to `worlds/<id>/archived-skills/<name>` until it is restored.
 A Skill Pack the world pins (`packs`) is linked in the same way, and its skills win: over a
 shared skill of the same name, and over the world's own, which is set aside in that same
 `archived-skills` folder for as long as the pack has a skill of its name. A link's target tells
-a pack skill from a shared one. A pack skill is never written here. Nothing in `archived-skills`
+a pack skill from a shared one. A link is written to the shared or pack skill's own path, never
+to where that leads, so a shared skill that is itself a link elsewhere is still dropped here
+when it goes. A pack skill is never written here. Nothing in `archived-skills`
 is ever deleted or overwritten by a sync.
 """
 
 import logging
+import os
 import shutil
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
@@ -79,17 +82,20 @@ class SkillFiles:
         folder.mkdir(exist_ok=True)
         want = {name: self.shared / name for name in self.shared_names()}
         packed = {name: path for name, (path, _pack) in self.pack_skills(world_id).items()}
-        want = {n: p.resolve() for n, p in (want | packed).items() if n not in archived}
-        ours = (self.shared.resolve(), self.packs.root.resolve())
+        want = {n: p for n, p in (want | packed).items() if n not in archived}
+        ours = {r for root in (self.shared, self.packs.root) for r in (root, root.resolve())}
         for link in folder.iterdir():
             if link.is_symlink():
-                # By where it leads, not how it is spelled: a relative link into the packs
-                # folder is ours too, and goes unless it is the one wanted.
+                # Ours by how it is spelled or by where it leads: a shared skill that is itself
+                # a link elsewhere is ours by its spelling, a relative link into the packs
+                # folder by its target. One of ours goes unless it leads where the wanted does.
+                spelled = Path(os.path.normpath(folder / os.readlink(link)))
                 target = link.resolve()
-                made_here = any(target.is_relative_to(root) for root in ours)
+                made_here = any(p.is_relative_to(r) for p in (spelled, target) for r in ours)
+                wanted = link.name in want and want[link.name].resolve() == target
                 stale = link.name in archived or not (link / SKILL_FILE).is_file()
                 # A link someone made by hand stays, unless a pack skill takes its name.
-                if stale or ((made_here or link.name in packed) and want.get(link.name) != target):
+                if stale or ((made_here or link.name in packed) and not wanted):
                     link.unlink()
             elif link.is_dir() and (link.name in archived or link.name in packed):
                 self._keep(world_id, link)
@@ -118,10 +124,25 @@ class SkillFiles:
             kept = kept.with_name(f"{own.name}.{n}")
         kept.parent.mkdir(exist_ok=True)
         own.rename(kept)
-        if n:  # listed nowhere, so said here: the operator finds it by this line or on disk
+        if n:  # never loaded or restored: said here, and listed by `spare`
             log.warning(
                 "world %s: a second copy of the skill %s is kept at %s", world_id, own.name, kept
             )
+
+    def spare(self, world_id: str) -> list[str]:
+        """The second copies `_keep` left in the archive folder, as `<name>.<n>`: kept, never
+        loaded, never restored. Named so the operator can find them without the log."""
+        kept = self.archive_dir(world_id)
+        return sorted(p.name for p in kept.glob("*.[0-9]*") if not SKILL_NAME.fullmatch(p.name))
+
+    def _aside(self, world_id: str, path: Path) -> None:
+        """Move what is in a marker's way beside it as `.<name>.<n>`, a name no pack has: never
+        removed."""
+        aside = next(
+            a for n in range(1, 10_000) if not (a := path.with_name(f".{path.name}.{n}")).exists()
+        )
+        path.rename(aside)
+        log.warning("world %s: %s was in the way of a marker, now %s", world_id, path, aside)
 
     def marks(self, world_id: str) -> Path:
         """The world's marker folder: one link per pack it pins, `<pack>` to the pinned install,
@@ -138,6 +159,8 @@ class SkillFiles:
         marks = self.marks(world_id)
         if not (pinned or marks.is_dir()):
             return
+        if not marks.is_dir() and (marks.exists() or marks.is_symlink()):
+            self._aside(world_id, marks)  # a file where the folder goes would fail every sync
         marks.mkdir(exist_ok=True)
         for link in marks.iterdir():
             if link.is_symlink() and pinned.get(link.name) != link.resolve():
@@ -146,14 +169,8 @@ class SkillFiles:
             mark = marks / pack
             if not mark.is_symlink() and mark.exists():
                 # Not ours: a folder or file made by hand where the marker goes would leave the
-                # pinned pack unreadable. Moved aside under a name no pack has, never removed.
-                aside = next(
-                    a for n in range(1, 10_000) if not (a := marks / f".{pack}.{n}").exists()
-                )
-                mark.rename(aside)
-                log.warning(
-                    "world %s: %s was in the way of a marker, now %s", world_id, mark, aside
-                )
+                # pinned pack unreadable.
+                self._aside(world_id, mark)
             if not mark.is_symlink():
                 mark.symlink_to(folder, target_is_directory=True)
 

@@ -6,6 +6,7 @@ file."""
 import contextlib
 import io
 import json
+import shutil
 import threading
 from pathlib import Path
 from typing import Any
@@ -99,6 +100,15 @@ def test_install_list_pin_and_unpin(client: TestClient, tmp_path: Path, repo: Pa
             "set_aside": ["hooks"],
             "requests": {},
         }
+        # A second copy made by hand is kept beside the first and named in the list.
+        hand = tmp_path / "worlds" / world["id"] / "skills/hooks"
+        hand.unlink()
+        hand.mkdir()
+        (hand / "SKILL.md").write_text(own)
+        client.get(f"/api/worlds/{world['id']}/skills")  # a sync: any skill load makes one
+        spare = client.get("/api/skill-packs").json()["worlds"][-1]["set_aside"]
+        assert spare == ["hooks", "hooks.1"]
+        shutil.rmtree(tmp_path / "worlds" / world["id"] / "archived-skills/hooks.1")
         listing = client.get("/api/skill-packs").json()
         assert [(p["name"], p["version"], p["commit"]) for p in listing["installed"]] == [
             ("craft", "v1", commit),
