@@ -86,7 +86,7 @@ def test_stored_files_keep_their_names(tmp_path: Path) -> None:
 
 def test_dbos_names_stay_as_recorded() -> None:
     assert APP_NAME == "swarmify"
-    assert runner.APP_VERSION == "6"  # bumped on purpose only, when the step order changes
+    assert runner.APP_VERSION == "6"  # never bumped (ADR 0034): steps change through DBOS.patch
     assert WAKE == {"swarmify": "wake"}
     assert SCHEDULED_WORKFLOW == "swarmify.scheduled"
     registered = {
