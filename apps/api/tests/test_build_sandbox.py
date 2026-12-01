@@ -124,7 +124,9 @@ def test_the_build_sessions_bash_reads_no_session_files_in_the_claude_config_fol
     for name, f in files.items():
         got = bash(f"cat {f.resolve()}")
         assert got.returncode != 0 and "secret" not in got.stdout, name
-    assert bash(f"ls {config.resolve()}").returncode != 0
+    # Seatbelt refuses the listing; bubblewrap masks the folder and binds back only the snapshots.
+    listed = bash(f"ls -A {config.resolve()}")
+    assert listed.returncode != 0 or listed.stdout.split() == ["shell-snapshots"], listed
     read = bash(f". {config.resolve()}/shell-snapshots/snapshot.sh && echo $X")
     assert read.returncode == 0 and read.stdout == "1\n", read
 
