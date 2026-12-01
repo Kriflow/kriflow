@@ -168,6 +168,10 @@ def test_the_builder_writes_the_build_and_the_render_makes_the_video(
     assert store in filesystem["allowWrite"]
     assert options.env["UV_CACHE_DIR"] in filesystem["allowWrite"]  # a script's dependencies
     assert options.env["UV_CACHE_DIR"].endswith("/data/sandbox/cache/uv-builds")
+    # its own TMPDIR (issue 641), not the `/tmp/claude-<uid>` every session shares, gone after
+    tmp = options.env["CLAUDE_CODE_TMPDIR"]
+    assert tmp.endswith(f"/data/sandbox/tmp/{video_id}") and tmp in filesystem["allowWrite"]
+    assert not Path(tmp).exists()
     assert [o.is_error for o in script.outcomes] == [False, False, True]
     assert (tmp_path / "data/.env").read_text() == "EXAMPLE_KEY=k3y\n"
     assert "Loud." in script.prompts[0]

@@ -769,6 +769,8 @@ def create_app(
             # uv's cache for the sessions' scripts (`uv run --with ...`): beside the one package
             # installs use and apart from it, so a session cannot plant a wheel an install trusts
             uv_cache = root / "sandbox/cache/uv-builds"
+            # the session's own TMPDIR, apart from the `/tmp/claude-<uid>` sessions share
+            tmp = root / "sandbox/tmp" / stage_id
             for made_here in (store, build.PNPM_LOCKS, uv_cache):
                 made_here.mkdir(mode=0o700, parents=True, exist_ok=True)
             secrets = registry.secret_names(run.world_id) + [
@@ -838,9 +840,12 @@ def create_app(
                     revises=revises,
                     note=run.send_back_note(stage.name),
                     resume=resume,
+                    tmp=tmp,
                 )
             except Stopped as exc:
                 raise OverBudget(str(exc)) from exc
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
         arguments = session.get("arguments", {})
         then = {
             "calls": session.get("connector", package.name),

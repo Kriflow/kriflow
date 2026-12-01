@@ -917,7 +917,12 @@ never writable, in the sandbox and the hooks alike, and named in the prompt (`Th
 this build renders with is installed at <path>: ...`): what that install brought, such as the
 Chrome Headless Shell remotion_render downloads, serves the session's own tools (`remotion still
 --browser-executable=...`), which then never download one. Another version of it, and every
-other package, stay denied with the rest of the data directory. Its params `model` (over the
+other package, stay denied with the rest of the data directory. The session has a temp folder of
+its own, `<data dir>/sandbox/tmp/<stage id>` (`CLAUDE_CODE_TMPDIR`, so its Bash's TMPDIR is
+`<it>/claude-<uid>` rather than the `/tmp/claude-<uid>` every session on the host shares), its to
+write and read back and removed when the session ends; and the Read, Glob and Grep rules let it
+read its own Claude Code tool-results folder (`<config>/projects/<cwd>/<session id>/tool-results`,
+where the CLI keeps a long tool result), never another session's. Its params `model` (over the
 world's worker model, the Cast), `max_turns` (80) and `minutes` (20) set the session's model and
 limits. It is logged, costed against the run's Budget and stopped by it like any agent; failing
 twice, or running out of time, fails the stage with the builder's last log lines. Then the

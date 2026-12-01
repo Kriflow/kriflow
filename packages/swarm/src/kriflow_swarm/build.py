@@ -5,14 +5,14 @@ network domains; the core knows nothing of what it builds.
 Swarm agents have no shell. A build session does, inside its build folder only: the Agent SDK's OS
 sandbox (Seatbelt on macOS, bubblewrap on Linux) runs every Bash command with no way out
 (`allowUnsandboxedCommands: false`, `failIfUnavailable`), writes limited to the build folder, the
-npm cache, the pnpm store and a uv cache of its own, reads of the data directory denied except
-those, the stage's own world (its read-only `assets/` included), the Skill Packs that world
-pins (`packs`, read-only, scripts included) and the install of the package it renders with
-(`installs`, read-only, its programs runnable), and network limited to the domains the package
-declares (`permissions.network`). The PreToolUse hooks enforce the same path rules on the file
-tools, so a sandbox that is off or misconfigured still cannot write outside the folder or read the
-data directory's `.env`; for Bash they refuse an unsandboxed command and, as a tripwire, one that
-names the data directory or a `.env` file. The environment carries no connector keys: the
+npm cache, the pnpm store, a uv cache and a temp folder of its own, reads of the data directory
+denied except those, the stage's own world (its read-only `assets/` included), the Skill Packs
+that world pins (`packs`, read-only, scripts included) and the install of the package it renders
+with (`installs`, read-only, its programs runnable), and network limited to the domains the
+package declares (`permissions.network`). The PreToolUse hooks enforce the same path rules on the
+file tools, so a sandbox that is off or misconfigured still cannot write outside the folder or read
+the data directory's `.env`; for Bash they refuse an unsandboxed command and, as a tripwire, one
+that names the data directory or a `.env` file. The environment carries no connector keys: the
 composition root blanks them, and the sandbox unsets them and the model credentials for every
 command.
 """
@@ -181,12 +181,45 @@ def sandbox(
     }
 
 
-def lend(settings: dict[str, Any], installs: Sequence[Path]) -> dict[str, Any]:
+def lend(
+    settings: dict[str, Any], installs: Sequence[Path], own: Sequence[Path] = ()
+) -> dict[str, Any]:
     """`settings` (from `sandbox`) with `installs` readable too, never writable: package
-    installs the session may read and run programs from."""
+    installs the session may read and run programs from; and `own` (its temp folder) readable
+    and writable."""
     fs = settings["filesystem"]
-    read = [*fs["allowRead"], *(str(p.resolve()) for p in installs)]
-    return {**settings, "filesystem": {**fs, "allowRead": list(dict.fromkeys(read))}}
+    mine = [str(p.resolve()) for p in own]
+    read = [*fs["allowRead"], *(str(p.resolve()) for p in installs), *mine]
+    write = [*fs["allowWrite"], *mine]
+    return {
+        **settings,
+        "filesystem": {
+            **fs,
+            "allowWrite": list(dict.fromkeys(write)),
+            "allowRead": list(dict.fromkeys(read)),
+        },
+    }
+
+
+TMP = "CLAUDE_CODE_TMPDIR"
+"""Where the CLI keeps its temp files; its sandbox sets Bash's TMPDIR to `<it>/claude-<uid>`.
+Unset, that is `/tmp/claude-<uid>`, which every session on the host shares."""
+
+
+def _results(path: str, cwd: Path, session: str | None) -> bool:
+    """Whether `path` is in the session's own tool-results folder, where Claude Code keeps a
+    tool result too long for the conversation: `<config>/projects/<cwd's name>/<session>/
+    tool-results/`, `<config>` being CLAUDE_CONFIG_DIR or `~/.claude`. Matched by the session
+    id rather than the CLI's name for the cwd, which it hashes when long."""
+    if not session or not path:
+        return False
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser().resolve()
+    target = Path(path).expanduser()
+    target = (target if target.is_absolute() else cwd / target).resolve()
+    if not target.is_relative_to(config / "projects"):
+        return False
+    parts = target.relative_to(config / "projects").parts
+    return len(parts) >= 3 and parts[1:3] == (session, "tool-results")
 
 
 def _within(path: str, cwd: Path, *roots: Path) -> bool:
@@ -205,14 +238,18 @@ def refusal(
     world_folder: Path,
     data_dir: Path,
     installs: Sequence[Path] = (),
+    own: Sequence[Path] = (),
+    session: str | None = None,
 ) -> str | None:
     """Why the build session may not make this call, by the path rules; None allows it.
-    `installs` are readable as the pinned Skill Packs are (`sandbox`).
+    `installs` are readable as the pinned Skill Packs are (`sandbox`); `own` folders (its temp
+    folder) and the `session`'s own tool-results folder are readable too.
     The Bash check is a tripwire on the command's text; the sandbox is the wall. It reads reads
     only, and only paths spelled in the command: a write into a readable folder, or a path a
     variable or a script puts together, is the sandbox's to deny."""
     build, world_folder, data_dir = build.resolve(), world_folder.resolve(), data_dir.resolve()
     pinned = [*packs(world_folder, data_dir), *(p.resolve() for p in installs)]
+    pinned += [p.resolve() for p in own]
     if tool in WRITES:
         if not _within(str(input.get(WRITES[tool]) or ""), build, build):
             return f"{tool} is limited to the build folder {build}."
@@ -221,7 +258,8 @@ def refusal(
         pattern = str(input.get("pattern") or "") if tool == "Glob" else ""
         roots = (build, world_folder, data_dir / SKILLS, *pinned)
         climbs = pattern.startswith(("/", "~")) or ".." in Path(pattern).parts
-        if not _within(path, build, *roots) or climbs:
+        mine = _results(path, build, session)
+        if not (_within(path, build, *roots) or mine) or climbs:
             return (
                 f"{tool} is limited to the build folder, this world's folder, the Skill Packs"
                 " it pins and the install it renders with."

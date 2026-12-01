@@ -628,3 +628,82 @@ def test_the_pack_lines_are_in_the_brief_and_a_build_without_any_has_none(
     assert "Skill Pack" not in _scripted(board, data, [Say("Done.")]).prompts[0]
     sdk = _scripted(board, data, [Say("Done.")], packs=lines)
     assert "\n".join(lines) + "\nThe operator's brief: Make it loud." in sdk.prompts[0]
+
+
+def test_a_build_reads_its_own_tool_results_and_temp_folder_and_no_one_elses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 641: Claude Code keeps a long tool result in the session's `tool-results` folder
+    and the sandbox's TMPDIR is the session's `tmp`; both are the session's to read back. Another
+    session's tool-results, its transcript and another stage's temp folder stay refused."""
+    config = tmp_path / "home/.claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    world = tmp_path / "worlds/w"
+    folder = world / "runs/r/s/build"
+    tmp, other_tmp = tmp_path / "sandbox/tmp/s", tmp_path / "sandbox/tmp/s2"
+    project = config / "projects" / "-data-worlds-w-runs-r-s-build"
+    own, other = project / "sid-1/tool-results", project / "sid-2/tool-results"
+    for d in (folder, own, other, tmp / "claude-0", other_tmp / "claude-0"):
+        d.mkdir(parents=True)
+
+    def refused(tool: str, input: dict[str, Any]) -> bool:
+        got = build.refusal(tool, input, folder, world, tmp_path, own=[tmp], session="sid-1")
+        return got is not None
+
+    for tool, input in [
+        ("Read", {"file_path": str(own / "b1.txt")}),
+        ("Grep", {"pattern": "error", "path": str(own)}),
+        ("Read", {"file_path": str(tmp / "claude-0/sheet.png")}),
+        ("Glob", {"pattern": "*.png", "path": str(tmp)}),
+        ("Bash", {"command": f"ls {tmp.resolve()}/claude-0"}),
+    ]:
+        assert not refused(tool, input), (tool, input)
+    for tool, input in [
+        ("Read", {"file_path": str(other / "b1.txt")}),
+        ("Read", {"file_path": str(own / "../../sid-2/tool-results/b1.txt")}),
+        ("Read", {"file_path": str(project / "sid-1.jsonl")}),  # its transcript
+        ("Read", {"file_path": str(config / ".credentials.json")}),
+        ("Read", {"file_path": str(other_tmp / "claude-0/sheet.png")}),
+        ("Bash", {"command": f"ls {tmp.resolve()}/../s2"}),
+        ("Bash", {"command": f"ls {other_tmp.resolve()}"}),
+        ("Write", {"file_path": str(own / "x.txt"), "content": "x"}),
+    ]:
+        assert refused(tool, input), (tool, input)
+    # without a session (none started yet) no tool-results folder is anyone's
+    got = build.refusal("Read", {"file_path": str(own / "b1.txt")}, folder, world, tmp_path)
+    assert got is not None
+
+    rules = build.lend(
+        build.sandbox(folder, world, tmp_path, tmp_path / "npm-cache", []), [], [tmp]
+    )["filesystem"]
+    assert str(tmp.resolve()) in rules["allowRead"] and str(tmp.resolve()) in rules["allowWrite"]
+    assert not any(other_tmp.resolve().is_relative_to(p) for p in rules["allowRead"])
+
+
+def test_a_session_gets_its_own_temp_folder_and_reads_its_tool_results(
+    board: SqliteStorage, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 641, through the SDK: the session's TMPDIR is its own folder (CLAUDE_CODE_TMPDIR,
+    which the CLI's sandbox puts TMPDIR under), not the `/tmp/claude-<uid>` every session on the
+    host shares, and its hooks let it read that and its own tool-results back."""
+    from kriflow_swarm import fake
+
+    config = data / "home/.claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setattr(fake, "uuid", type("U", (), {"uuid4": staticmethod(lambda: "a1")}))
+    tmp = data / "sandbox/tmp" / S
+    results = config / "projects/-x-build/session-a1/tool-results"
+    calls = [
+        Call("Read", {"file_path": str(results / "b1.txt")}),
+        Call("Read", {"file_path": str(tmp / "claude-0/sheet.png")}),
+        Call("Read", {"file_path": str(results.parent.with_name("session-b2") / "x.txt")}),
+        Say("Done."),
+    ]
+    sdk = _scripted(board, data, calls, tmp=tmp)
+    (options,) = sdk.sessions
+    assert options.env["CLAUDE_CODE_TMPDIR"] == str(tmp) and tmp.is_dir()
+    lent: Any = dict(options.sandbox or {})["filesystem"]
+    assert str(tmp.resolve()) in lent["allowRead"] and str(tmp.resolve()) in lent["allowWrite"]
+    assert [o.is_error for o in sdk.outcomes] == [False, False, True]
+    plain = _scripted(board, data, [Say("Done.")])
+    assert "CLAUDE_CODE_TMPDIR" not in plain.sessions[0].env
