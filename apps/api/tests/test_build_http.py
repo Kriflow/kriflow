@@ -168,6 +168,10 @@ def test_the_builder_writes_the_build_and_the_render_makes_the_video(
     assert store in filesystem["allowWrite"]
     assert options.env["UV_CACHE_DIR"] in filesystem["allowWrite"]  # a script's dependencies
     assert options.env["UV_CACHE_DIR"].endswith("/data/sandbox/cache/uv-builds")
+    # its own TMPDIR (issue 641), not the `/tmp/claude` every session shares, gone after
+    tmp = options.env["CLAUDE_CODE_TMPDIR"]
+    assert tmp.endswith(f"/data/sandbox/tmp/{video_id}") and tmp in filesystem["allowWrite"]
+    assert not Path(tmp).exists()
     assert [o.is_error for o in script.outcomes] == [False, False, True]
     assert (tmp_path / "data/.env").read_text() == "EXAMPLE_KEY=k3y\n"
     assert "Loud." in script.prompts[0]
@@ -346,11 +350,13 @@ def test_a_build_paused_part_way_resumes_its_session_in_the_same_folder(
 ) -> None:
     """Issue 423: paused mid-build, the builder stops at its next step; on resume the stage runs
     again for the same visit, its folder is not seeded again and the builder continues its
-    session, told to carry on rather than given the brief again."""
+    session, told to carry on rather than given the brief again. Its temp folder is kept with
+    the visit (review of 641), so what it wrote there is still there, then gone once it ends."""
     started: list[str] = []
 
     def pause(options: Any) -> None:
         _half(options)
+        Path(options.env["CLAUDE_CODE_TMPDIR"], "sheet.png").write_text("sheet")
         [client] = opened
         assert client.post(f"/api/runs/{started[0]}/pause").status_code == 200
 
@@ -367,6 +373,8 @@ def test_a_build_paused_part_way_resumes_its_session_in_the_same_folder(
     stage = tmp_path / "data/worlds" / run["world_id"] / "runs" / run["id"] / video_id
     assert (stage / "build/half.css").read_text() == "/* half done */"
     assert client.get(f"/api/stages/{video_id}/call").status_code == 404  # no render yet
+    sheet = tmp_path / "data/sandbox/tmp" / video_id / "sheet.png"
+    assert sheet.read_text() == "sheet", "kept for the visit to go on with"
 
     assert client.post(f"/api/runs/{run['id']}/resume").status_code == 200
     run = settled(client, run["id"])
@@ -376,6 +384,7 @@ def test_a_build_paused_part_way_resumes_its_session_in_the_same_folder(
     assert again.resume == _builder(client, run["id"], video_id)["session_id"]
     assert script.prompts[1] == build.CONTINUE
     assert (stage / "build/half.css").read_text() == "/* half done */", "not seeded again"
+    assert not sheet.parent.exists()
 
 
 class Crash(BaseException):

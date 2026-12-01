@@ -61,6 +61,77 @@ def test_the_build_sessions_bash_reads_and_writes_its_build_folder_and_nothing_e
 
 
 @pytest.mark.skipif(not (SANDBOX and shutil.which("node")), reason="no OS sandbox here")
+def test_the_build_sessions_bash_writes_and_reads_its_own_temp_folder_and_no_other(
+    tmp_path: Path,
+) -> None:
+    """Issue 641: the session's temp folder sits in the data directory, which the sandbox denies,
+    yet is its own to write and read back (a contact sheet); another stage's is not."""
+    data = tmp_path / "data"
+    world = data / "worlds/w"
+    folder, own, other = (
+        world / "runs/r/video/build",
+        data / "sandbox/tmp/a",
+        data / "sandbox/tmp/b",
+    )
+    for d in (folder, own, other, data / "npm-cache"):
+        d.mkdir(parents=True)
+    (other / "sheet.png").write_text("theirs\n")
+    sandbox = build.sandbox(folder, world, data, data / "npm-cache", [])
+    rules = build.lend(sandbox, [], [own])["filesystem"]
+
+    def bash(command: str) -> subprocess.CompletedProcess[str]:
+        args = json.dumps([rules, str(folder.resolve()), command])
+        node = ["node", "--input-type=module", "-e", RUN % RUNTIME, args]
+        return subprocess.run(node, capture_output=True, text=True, timeout=60)
+
+    made = bash(f"echo sheet > {own}/sheet.png && cat {own}/sheet.png")
+    assert made.returncode == 0 and made.stdout == "sheet\n", made
+    assert bash(f"cat {other}/sheet.png").returncode != 0
+    assert bash(f"echo x > {other}/x").returncode != 0 and not (other / "x").exists()
+
+
+@pytest.mark.skipif(not (SANDBOX and shutil.which("node")), reason="no OS sandbox here")
+def test_the_build_sessions_bash_reads_no_session_files_in_the_claude_config_folder(
+    tmp_path: Path,
+) -> None:
+    """Review of 641: the Claude Code config folder sits outside the data directory on the box
+    (/root/.claude) and holds every session's tool-results and transcripts, other Worlds' too,
+    and the login. Bash reads none of it, its own session's included (the Read tool reads
+    those); only the shell snapshots it sources first stay readable."""
+    data, config = tmp_path / "data", tmp_path / "home/.claude"
+    world = data / "worlds/w"
+    folder = world / "runs/r/video/build"
+    for d in (folder, data / "npm-cache", config / "shell-snapshots"):
+        d.mkdir(parents=True)
+    files = {
+        "other": config / "projects/-data-worlds-w2/sid-2/tool-results/b1.txt",
+        "own": config / "projects/-data-worlds-w/sid-1/tool-results/b1.txt",
+        "transcript": config / "projects/-data-worlds-w2/sid-2.jsonl",
+        "login": config / ".credentials.json",
+    }
+    for f in files.values():
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("secret\n")
+    (config / "shell-snapshots/snapshot.sh").write_text("export X=1\n")
+    sandbox = build.sandbox(folder, world, data, data / "npm-cache", [])
+    rules = build.lend(sandbox, [], [], config)["filesystem"]
+
+    def bash(command: str) -> subprocess.CompletedProcess[str]:
+        args = json.dumps([rules, str(folder.resolve()), command])
+        node = ["node", "--input-type=module", "-e", RUN % RUNTIME, args]
+        return subprocess.run(node, capture_output=True, text=True, timeout=60)
+
+    for name, f in files.items():
+        got = bash(f"cat {f.resolve()}")
+        assert got.returncode != 0 and "secret" not in got.stdout, name
+    # Seatbelt refuses the listing; bubblewrap masks the folder and binds back only the snapshots.
+    listed = bash(f"ls -A {config.resolve()}")
+    assert listed.returncode != 0 or listed.stdout.split() == ["shell-snapshots"], listed
+    read = bash(f". {config.resolve()}/shell-snapshots/snapshot.sh && echo $X")
+    assert read.returncode == 0 and read.stdout == "1\n", read
+
+
+@pytest.mark.skipif(not (SANDBOX and shutil.which("node")), reason="no OS sandbox here")
 def test_the_build_sessions_bash_reads_the_pinned_skill_pack_runs_its_scripts_and_no_more(
     tmp_path: Path,
 ) -> None:
