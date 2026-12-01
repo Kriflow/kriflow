@@ -928,6 +928,7 @@ class Swarm:
         packs: Sequence[str] = (),
         installs: Mapping[str, Path] | None = None,
         tmp: Path | None = None,
+        fix: str = "",
     ) -> None:
         """One sandboxed coding session in `folder` (a Build Session, see build.py) with the
         package's `system` prompt and `task`, the operator's `brief`, the stage's other `inputs`
@@ -941,10 +942,11 @@ class Swarm:
         `note`, instead of starting over.
         `resume` continues the builder's stored session of this visit, stopped part way (a pause,
         a restart), told to go on (builds.CONTINUE) rather than given the brief again; so does a
-        replacement for a session that died. Logged, costed and budgeted like any agent, as
-        `builder`, whose closing summary ends the stage log. Raises StageError, with the builder's
-        last log lines, when two sessions fail or time runs out (only with `minutes`); Stopped
-        when the run's Budget stopped it."""
+        replacement for a session that died. `fix` (builds.refused) is said instead of CONTINUE,
+        or before the brief when nothing can be resumed: what the render refused. Logged, costed
+        and budgeted like any agent, as `builder`, whose closing summary ends the stage log.
+        Raises StageError, with the builder's last log lines, when two sessions fail or time runs
+        out (only with `minutes`); Stopped when the run's Budget stopped it."""
         cast = (CastEntry(builds.AGENT, builds.ROLE, model=model),)
         at = _At(world_id, run_id, stage_id, stage_name, {}, world_folder, cast=cast)
         decisions = _decisions(world_folder, run_id)
@@ -968,10 +970,11 @@ class Swarm:
         def spec(resume: str | None) -> SessionSpec:
             return SessionSpec(
                 system_prompt=system,
-                prompt=builds.CONTINUE
+                prompt=(fix or builds.CONTINUE)
                 if resume
                 else "\n".join(
-                    ([revision(note, [str(p) for p in revises])] if revises else [])
+                    ([fix] if fix else [])
+                    + ([revision(note, [str(p) for p in revises])] if revises else [])
                     + [builds.prompt(task, brief, decisions, inputs, assets, packs, installs)]
                 ),
                 cwd=folder,

@@ -115,5 +115,11 @@ class Unsure(ConnectorError):
     posted. Its message is the question for the person: the stage waits at its gate."""
 
 
+class Fixable(ConnectorError):
+    """A stage connector refused the call with a cause the work it was given can fix, its error
+    saying `fixable: <cause>` (issue 651). Its message is the cause alone, for the Build Session
+    that made the work. Never raised for a publish call."""
+
+
 class JobCancelled(ConnectorError):
     """The run was aborted while the stage's long job ran, so the job was cancelled."""

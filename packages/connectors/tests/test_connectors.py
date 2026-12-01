@@ -12,6 +12,7 @@ from kriflow_connectors import (
     ConnectorError,
     Connectors,
     FakeTransport,
+    Fixable,
     JobCancelled,
     Tool,
 )
@@ -391,6 +392,61 @@ def test_a_poll_that_errors_fails_the_stage(
     with pytest.raises(ConnectorError, match="gone"):
         connectors.run_stage(W, "run_1", "stage_1", STAGE)
     assert connectors.call_for("stage_1").error == "gone"  # type: ignore[union-attr]
+
+
+def test_a_refusal_naming_a_fixable_cause_says_so_and_the_next_call_has_a_key_of_its_own(
+    connectors: Connectors, transport: FakeTransport
+) -> None:
+    """Issue 651: a refusal whose error says `fixable:` raises Fixable with the cause alone; the
+    call is recorded failed with the whole error, and calling again after the fix uses a new key,
+    so a connector that dedupes on it never answers the refusal from its cache."""
+    connectors.add(fal(connectors), {"FAL_KEY": "k"})
+    stale = "fal_video: fixable: final.txt is stale: export again."
+    transport.outputs["fal_video"] = [ConnectorError(stale), {"ok": 1}]
+    with pytest.raises(Fixable) as refused:
+        connectors.run_stage(W, "run_1", "stage_1", STAGE)
+    assert str(refused.value) == "final.txt is stale: export again"
+    assert connectors.call_for("stage_1").error == stale  # type: ignore[union-attr]
+    assert connectors.run_stage(W, "run_1", "stage_1", STAGE).status == "done"
+    keys = [c[2]["idempotency_key"] for c in transport.calls]
+    assert keys == ["stage_1", "stage_1.fix"]
+
+
+def test_a_call_after_a_fix_cut_off_mid_call_keeps_its_key(
+    connectors: Connectors, transport: FakeTransport
+) -> None:
+    connectors.add(fal(connectors), {"FAL_KEY": "k"})
+    transport.outputs["fal_video"] = [ConnectorError("fixable: stale"), Crash(), {"ok": 1}]
+    with pytest.raises(Fixable):
+        connectors.run_stage(W, "run_1", "stage_1", STAGE)
+    with pytest.raises(Crash):
+        connectors.run_stage(W, "run_1", "stage_1", STAGE)
+    connectors.run_stage(W, "run_1", "stage_1", STAGE)
+    keys = [c[2]["idempotency_key"] for c in transport.calls]
+    assert keys == ["stage_1", "stage_1.fix", "stage_1.fix"]
+
+
+def test_a_long_job_failing_with_a_fixable_cause_says_so(
+    connectors: Connectors, transport: FakeTransport
+) -> None:
+    connectors.add(fal(connectors), {"FAL_KEY": "k"})
+    transport.outputs["fal_video"] = [{"job_id": "j1", "poll": "status"}]
+    transport.outputs["status"] = [{"status": "failed", "error": "fixable: no final.mp4"}]
+    with pytest.raises(Fixable, match="^no final.mp4$"):
+        connectors.run_stage(W, "run_1", "stage_1", STAGE, visit=1)
+    transport.outputs["fal_video"] = [{"done": True}]
+    connectors.run_stage(W, "run_1", "stage_1", STAGE, visit=1)
+    assert transport.calls[-1][2]["idempotency_key"] == "stage_1.1.fix"
+
+
+def test_a_plain_refusal_is_not_fixable(connectors: Connectors, transport: FakeTransport) -> None:
+    connectors.add(fal(connectors), {"FAL_KEY": "k"})
+    transport.outputs["fal_video"] = [ConnectorError("quota exceeded"), {"ok": 1}]
+    with pytest.raises(ConnectorError) as refused:
+        connectors.run_stage(W, "run_1", "stage_1", STAGE)
+    assert not isinstance(refused.value, Fixable)
+    connectors.run_stage(W, "run_1", "stage_1", STAGE)
+    assert transport.calls[-1][2]["idempotency_key"] == "stage_1"
 
 
 @pytest.mark.parametrize(

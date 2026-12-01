@@ -88,6 +88,16 @@ CONTINUE = (
 """The prompt of a session that continues the builder's stored session; it has the brief."""
 
 
+def refused(connector: str, cause: str) -> str:
+    """The turn a builder gets when `connector`, called on its build, refused it with a cause it
+    can fix (issue 651): told once, then the connector is called again."""
+    return (
+        f"{connector} refused your build when Kriflow called it: {cause}. Fix what it names in"
+        f" your build folder, then end your turn; Kriflow calls {connector} again once, and a"
+        " second refusal fails the stage."
+    )
+
+
 def readable(build: Path, world_folder: Path) -> list[Path]:
     """What the session may read besides its own folder: the world's assets and the run's other
     stage folders (the script, the narration takes, the decisions). Never a folder that holds the

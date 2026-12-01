@@ -433,6 +433,23 @@ def test_a_resumed_build_whose_transcript_is_gone_starts_over_with_its_progress(
     assert '- Bash {"command": "ls"}' in again.prompts[1]  # its progress, from the stage log
 
 
+def test_a_refused_build_resumes_its_session_with_the_refusal_as_its_next_turn(
+    board: SqliteStorage, data: Path
+) -> None:
+    """Issue 651: the connector that renders the build refused it with a fixable cause; the
+    builder continues its session told what was refused, and one that cannot be resumed starts
+    over with the refusal before its brief."""
+    _paused(board, data)
+    fix = build.refused("remotion_render", "final.txt is stale: export again")
+    assert "remotion_render refused" in fix and "final.txt is stale: export again" in fix
+    again = _scripted(board, data, [Say("Exported again.")], resume=True, fix=fix)
+    assert again.sessions[0].resume and again.prompts == [fix]
+
+    lost = _scripted(board, data, [Lost()], [Say("Exported again.")], resume=True, fix=fix)
+    assert lost.sessions[1].resume is None
+    assert lost.prompts[0] == fix and fix in lost.prompts[1] and "Make it loud." in lost.prompts[1]
+
+
 def test_a_build_not_resumed_starts_a_new_session_and_a_dead_one_is_continued(
     board: SqliteStorage, data: Path
 ) -> None:
