@@ -269,11 +269,17 @@ stage with a plain error.
 - A send-back to a workflow stage starts a fresh child; a restart resumes the wait on the same
   one.
 - A fan-out stage (`for_each`, ADR 0031) runs one child per Item, `max_parallel` at once, and
-  raises an `items` gate (retry or continue) once every Item settled and some failed. A failed
-  Item can also be retried at once, while its siblings still run (one may wait at a human gate
-  for days): `POST /api/runs/<id>/items/<key>/retry` forks its child from the first stage it did
+  raises an `items` gate (retry or continue) once every Item settled and some failed. An Item
+  whose child failed is run again once by the stage itself (the Item's `retries` says so),
+  forked in its family from the stage its child failed at, keeping what came before, inside the
+  run's Budget (ADR 0036). A retry from the gate does the same; nothing reruns an Item from its
+  first stage when earlier ones finished. A failed Item can also be retried at once, while its
+  siblings still run (one may wait at a human gate for days):
+  `POST /api/runs/<id>/items/<key>/retry` (optional `{"stage": "<name>"}` to run again from an
+  earlier stage whose own earlier stages finished) forks its child from the first stage it did
   not finish, keeping what it finished, in the same family, and links the fork as the Item's
-  child. A send-back to a fan-out stage whose note names Items (key or title, whole words, any
+  child. `POST .../items/review` takes `from_stage` (Item key to stage) the same way. A Fork of a
+  child run is refused (409): it would have no parent, so its Item goes again from the parent. A send-back to a fan-out stage whose note names Items (key or title, whole words, any
   case) reruns only those and keeps the others' last results; a note naming none reruns them all.
   An Item named only in a sentence (split at `.`, `!`, `?`, `;` or a new line) holding keep,
   pass, fine, leave, unchanged, as is or as they are is kept, so "Paragraph 2: redo it.
@@ -283,7 +289,15 @@ stage with a plain error.
   other run holds in one transaction and hands each to its child, which is given the Entry's
   file; a run that ends frees what it holds in the same transaction. No match finishes the stage
   at once, with no child. `runs_by: {field, map}` picks each child's workflow from an Entry
-  field; an unmapped value fails that Item only.
+  field; an unmapped value fails that Item only. `on_start` is shown while the child holds the
+  Entry and never stored, so a run that ends for any reason leaves the Entry in its real status
+  (ADR 0036). A child that worked an Entry and failed counts it in the Entry's `failures` with
+  the reason in `failure` and leaves it in its queue; at the list's `max_failures` (2 by
+  default) it moves to the list's `parked` status, and no claim takes it until a person moves it
+  (a person's move resets the count). A child aborted by a person moves its Entry to the list's
+  first `review` status. Fields its agents wrote stay, labelled `unfinished` with the run and
+  how it ended. An Entry already published, done or rejected stays there, with what happened
+  noted. Such an Item's Entry is back with its List, so it needs no answer at the stage's gate.
 - The runs page shows `child of <parent>` on each child, the run timeline links a workflow stage
   to its child and a child to its parent, and the gates inbox labels a child's gate with its
   parent.
@@ -350,7 +364,10 @@ may take their names.
 field, `-` for descending), `add_entry` (a key already in the list returns its Entry unchanged,
 `added` false), `set_entry_status` and `set_entry_fields`. A World List is declared per world with
 its statuses (the first is where an Entry starts), which count as done and rejected, and which
-wait for a person (`review`: while any Entry is in one, Needs you lists a `review` notice):
+wait for a person (`review`: while any Entry is in one, Needs you lists a `review` notice),
+which only show while a run works on an Entry (`working`, never stored: setting one is refused
+unless the run holding the Entry does it), where a failing Entry parks (`parked`, a status named
+parked by default) and after how many failed runs (`max_failures`, 2):
 `PUT /api/worlds/<w>/lists/<name>`, then `GET|POST .../entries`, `POST .../status` (several keys
 at once, with a note), `GET|PATCH .../entries/<key>` (the Entry with its history). The MCP server
 has the same calls (`declare_list`, `list_lists`, `read_list`, `get_entry`, `add_entry`,
@@ -1460,7 +1477,8 @@ filterable by type, workflow, stage, run and date, and it reloads on `artifact.c
   version that copies the source up to stage `n` and runs on from there: the earlier stages'
   rows keep their status and times, their folders (notes, artifacts, decisions) are copied under
   the fork's own stage ids, and the fork never runs them again. Every stage before `n` must have
-  finished (409 otherwise). The fork carries `forked_from` and `fork_stage_index`; the source
+  finished (409 otherwise), and a child run is refused (409): its Item goes again from its
+  parent. The fork carries `forked_from` and `fork_stage_index`; the source
   lists it under `forks`. The run page offers "Fork from here" on a selected finished stage (and a
   failed run's status line on the stage that failed), so a
   pick gate can be answered differently without redoing the research.

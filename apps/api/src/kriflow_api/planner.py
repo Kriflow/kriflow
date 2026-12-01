@@ -103,9 +103,11 @@ each stage is `- <type>: <stage name>` plus its fields:
   child runs again); it finishes once every item is approved.
   Instead of for_each, from_list takes the items from a World List: list, optional status (one
   or a list), where (Entry fields equal), order (score, time or a numeric field, - for
-  descending; -score by default), take (how many, 1 by default), on_start and on_finish (the
-  status an Entry moves to when its child starts and when it finishes). Each Entry is claimed
-  for its child, which is given the Entry's file; no match finishes the stage at once.
+  descending; -score by default), take (how many, 1 by default), on_start (the status an Entry
+  shows while its child works on it, never stored) and on_finish (the status it moves to when
+  its child finishes). Each Entry is claimed for its child, which is given the Entry's file; no
+  match finishes the stage at once. A child that fails returns its Entry to the list, which
+  parks it after the list's max_failures; the stage reruns a failed item once by itself.
   runs_by: {field, map} then picks each child's workflow from an Entry field instead of runs.
   A gate may set entry: {approve, send_back, reject}, the status the run's Entry moves to when
   a person answers so (reject: the run aborted at the gate).

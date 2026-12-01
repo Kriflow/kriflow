@@ -8,6 +8,7 @@ API, MCP and the `lists` Agent Tool alike.
 """
 
 import builtins
+import dataclasses
 import json
 import math
 import re
@@ -34,6 +35,13 @@ COST = "cost_usd"
 """The field holding what the runs that worked an Entry spent, added as each one ends."""
 ORDERS = ("score", "time")
 """What an order may name besides a numeric field; a leading `-` makes it descending."""
+FAILURES, FAILURE, UNFINISHED = "failures", "failure", "unfinished"
+"""The fields a run that ended without finishing leaves on an Entry it worked (issue 652): how
+many such runs failed it, the last one's reason, and which fields an unfinished run wrote."""
+PARKED = "parked"
+"""The status a list parks a failing Entry in when it declares one and names no other."""
+SHOWN = "coalesce(working, status)"
+"""An Entry's status as it shows: the working status of the run holding it, else its own."""
 
 
 class Held(ValueError):
@@ -56,6 +64,14 @@ class WorldList:
     updated_at: str
     published: str | None = None
     """Where an Entry goes when the run holding it publishes; None leaves it where it is."""
+    working: list[str] = dataclasses.field(default_factory=list)
+    """Statuses that only say a run works on the Entry: shown while a live run holds it, never
+    stored (issue 652)."""
+    parked: str | None = None
+    """Where an Entry goes once `max_failures` runs failed it; None leaves it in its queue,
+    where no claim takes it any more."""
+    max_failures: int = 2
+    """How many failed runs an Entry takes before it is parked."""
 
 
 @dataclass(frozen=True)
@@ -74,6 +90,8 @@ class Entry:
     """Every run that held it, oldest first."""
     created_at: str
     updated_at: str
+    real_status: str = ""
+    """The status it keeps, shown again once no run holds it; `status` is what shows now."""
 
 
 def _now() -> str:
@@ -137,7 +155,7 @@ def _entry(row: sqlite3.Row) -> Entry:
         row["list"],
         row["key"],
         row["title"],
-        row["status"],
+        row["working"] or row["status"],
         row["score"],
         json.loads(row["fields"]),
         row["file"],
@@ -145,6 +163,7 @@ def _entry(row: sqlite3.Row) -> Entry:
         json.loads(row["runs"]),
         row["created_at"],
         row["updated_at"],
+        row["status"],
     )
 
 
@@ -159,6 +178,9 @@ def _list(row: sqlite3.Row) -> WorldList:
         row["created_at"],
         row["updated_at"],
         row["published"],
+        json.loads(row["working"]),
+        row["parked"],
+        row["max_failures"],
     )
 
 
@@ -204,30 +226,45 @@ class WorldLists:
         by: str = "operator",
         review: list[str] | None = None,
         published: str | None = None,
+        working: list[str] | None = None,
+        parked: str | None = None,
+        max_failures: int = 2,
     ) -> WorldList:
         """Declare a list, or declare it again with new statuses. Refused when `done`,
-        `rejected`, `review` or `published` names an undeclared status, or a status some Entry
-        is in would go."""
+        `rejected`, `review`, `published`, `working` or `parked` names an undeclared status, a
+        working status is also one an Entry keeps, or a status some Entry is in would go.
+        `parked` defaults to a declared `parked` status."""
         _names("list", [name])
         statuses, done, rejected = _names("status", statuses), done or [], rejected or []
-        review = review or []
+        review, working = review or [], working or []
+        if parked is None and PARKED in statuses and PARKED not in working:
+            parked = PARKED
         if not statuses:
             raise ValueError("a list declares at least one status")
-        if stray := [
-            s for s in [*done, *rejected, *review, *filter(None, [published])] if s not in statuses
-        ]:
+        named = [*done, *rejected, *review, *working, *filter(None, [published, parked])]
+        if stray := [s for s in named if s not in statuses]:
             raise ValueError(
-                "done, rejected, review and published must be declared statuses: "
-                + ", ".join(stray)
+                "done, rejected, review, working, parked and published must be declared"
+                " statuses: " + ", ".join(stray)
             )
+        kept = [*done, *rejected, *review, *filter(None, [published, parked])]
+        if both := sorted(set(working) & set(kept)):
+            raise ValueError(
+                f"{', '.join(both)}: a working status only shows while a run works on an Entry,"
+                " so it cannot be one an Entry keeps"
+            )
+        if isinstance(max_failures, bool) or not 1 <= max_failures <= 100:
+            raise ValueError("max_failures is a whole number from 1 to 100")
         now = _now()
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             used = {
                 r[0]
                 for r in conn.execute(
-                    "SELECT DISTINCT status FROM list_entries WHERE world_id = ? AND list = ?",
-                    (world_id, name),
+                    "SELECT status FROM list_entries WHERE world_id = ? AND list = ?"
+                    " UNION SELECT working FROM list_entries WHERE world_id = ? AND list = ?"
+                    " AND working IS NOT NULL",
+                    (world_id, name) * 2,
                 )
             }
             if gone := sorted(used - set(statuses)):
@@ -235,10 +272,13 @@ class WorldLists:
                 raise ValueError(f"Entries of {name} are in {', '.join(gone)}: keep those statuses")
             conn.execute(
                 "INSERT INTO world_lists (world_id, name, statuses, done, rejected, review,"
-                " created_at, updated_at, published) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " created_at, updated_at, published, working, parked, max_failures)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT (world_id, name) DO UPDATE SET statuses = excluded.statuses,"
                 " done = excluded.done, rejected = excluded.rejected, review = excluded.review,"
-                " published = excluded.published, updated_at = excluded.updated_at",
+                " published = excluded.published, working = excluded.working,"
+                " parked = excluded.parked, max_failures = excluded.max_failures,"
+                " updated_at = excluded.updated_at",
                 (
                     world_id,
                     name,
@@ -246,6 +286,9 @@ class WorldLists:
                     now,
                     now,
                     published,
+                    json.dumps(working),
+                    parked,
+                    max_failures,
                 ),
             )
             payload = {
@@ -255,6 +298,9 @@ class WorldLists:
                 "rejected": rejected,
                 "review": review,
                 "published": published,
+                "working": working,
+                "parked": parked,
+                "max_failures": max_failures,
             }
             append(
                 conn, Event.new("list.declared", world_id=world_id, payload={**payload, "by": by})
@@ -290,6 +336,15 @@ class WorldLists:
             )
         return status
 
+    @staticmethod
+    def _kept(declared: WorldList, status: str) -> None:
+        """Refuse storing a working status: it shows only while a run holds the Entry."""
+        if status in declared.working:
+            raise ValueError(
+                f"{status!r} shows only while a run works on it: the run holding the Entry"
+                f" shows it, nobody stores it"
+            )
+
     def add(
         self,
         world_id: str,
@@ -318,6 +373,7 @@ class WorldLists:
             try:
                 declared = self._declared(conn, world_id, name)
                 status = self._status(declared, status or declared.statuses[0])
+                self._kept(declared, status)
             except (KeyError, ValueError):
                 conn.execute("ROLLBACK")
                 raise
@@ -387,7 +443,7 @@ class WorldLists:
         if status:
             for s in status:
                 self._status(declared, s)
-            sql += f" AND status IN ({', '.join('?' * len(status))})"
+            sql += f" AND {SHOWN} IN ({', '.join('?' * len(status))})"
             args += status
         for field, value in (where or {}).items():
             _field(field)
@@ -396,9 +452,12 @@ class WorldLists:
             sql += " AND json_extract(fields, ?) = ?"
             args += [f"$.{field}", value]
         ordering, more = order_by(order)
-        if free_for is not None:
-            sql += " AND (claimed_by IS NULL OR claimed_by = ?)"
-            args.append(free_for)
+        if free_for is not None:  # an Entry failed as often as its list allows waits for a person
+            sql += (
+                " AND (claimed_by = ? OR (claimed_by IS NULL AND"
+                " coalesce(json_extract(fields, '$.failures'), 0) < ?))"
+            )
+            args += [free_for, declared.max_failures]
             ordering, more = f"claimed_by IS NULL, {ordering}", more
         limited = " LIMIT ?" if limit is not None else ""
         rows = conn.execute(
@@ -444,8 +503,9 @@ class WorldLists:
         run_id: str,
         status: str | None = None,
     ) -> Entry:
-        """Pass the Entry `holder` holds (or nobody does) to `run_id`, moving it to `status`
-        when given. Refused when another run holds it."""
+        """Pass the Entry `holder` holds (or nobody does) to `run_id`, showing `status` while
+        `run_id` holds it when given: a working status, never stored (issue 652). Refused when
+        another run holds it."""
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -463,12 +523,13 @@ class WorldLists:
                 self._hold(conn, world_id, name, key, run_id, holder)
             if status is not None and entry.status != status:
                 conn.execute(
-                    "UPDATE list_entries SET status = ?"
+                    "UPDATE list_entries SET working = ?"
                     " WHERE world_id = ? AND list = ? AND key = ?",
                     (status, world_id, name, key),
                 )
                 change = {"from": entry.status, "to": status}
-                self._changed(conn, world_id, name, key, change, "", "run", run_id)
+                note = f"shown while run {run_id} works on it"
+                self._changed(conn, world_id, name, key, change, note, "run", run_id)
             handed = self._row(conn, world_id, name, key)
             conn.execute("COMMIT")
         assert handed is not None
@@ -490,6 +551,13 @@ class WorldLists:
         )
         note = f"from run {holder}" if holder else ""
         self._changed(conn, world_id, name, key, {"claimed_by": run_id}, note, "run", run_id)
+
+    def spent(self, world_id: str, name: str, key: str) -> bool:
+        """Whether runs failed the Entry as often as its list allows: none takes it again until
+        a person moves it."""
+        failures = self.get(world_id, name, key).fields.get(FAILURES)
+        limit = self.get_list(world_id, name).max_failures
+        return isinstance(failures, int) and not isinstance(failures, bool) and failures >= limit
 
     def held(self, world_id: str, run_id: str) -> list[Entry]:
         """The Entries `run_id` holds, in every list of the world."""
@@ -553,25 +621,48 @@ class WorldLists:
         run_id: str | None = None,
     ) -> list[Entry]:
         """Move every Entry of `keys` to `status` at once, or none when one is unknown. An Entry
-        already there is left as it is, with no event."""
+        already there is left as it is, with no event. A working status is shown only for the
+        run holding the Entry, never stored; any other status is stored and shows at once.
+        Moved by a person (no `run_id`), an Entry's failure count starts again (issue 652)."""
         if not keys:
             raise ValueError("name at least one Entry")
         now, out = _now(), []
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                self._status(self._declared(conn, world_id, name), status)
+                declared = self._declared(conn, world_id, name)
+                self._status(declared, status)
                 for key in dict.fromkeys(keys):
                     entry = self._row(conn, world_id, name, key)
                     if entry is None:
                         raise KeyError(f"no Entry {key!r} in {name}")
+                    if run_id is None or entry.claimed_by != run_id:
+                        self._kept(declared, status)
+                    payload: dict[str, Any] = {}
                     if entry.status != status:
+                        working = status in declared.working  # else stored, shown at once
                         conn.execute(
-                            "UPDATE list_entries SET status = ?, updated_at = ?"
+                            "UPDATE list_entries SET working = ?, status = ?, updated_at = ?"
                             " WHERE world_id = ? AND list = ? AND key = ?",
-                            (status, now, world_id, name, key),
+                            (
+                                status if working else None,
+                                entry.real_status if working else status,
+                                now,
+                                world_id,
+                                name,
+                                key,
+                            ),  # fmt: skip
                         )
                         payload = {"from": entry.status, "to": status}
+                    if run_id is None and (reset := {FAILURES, FAILURE} & set(entry.fields)):
+                        kept = {k: v for k, v in entry.fields.items() if k not in reset}
+                        conn.execute(
+                            "UPDATE list_entries SET fields = ? WHERE world_id = ? AND list = ?"
+                            " AND key = ?",
+                            (_fields(kept), world_id, name, key),
+                        )
+                        payload["fields"] = dict.fromkeys(sorted(reset))
+                    if payload:
                         self._changed(conn, world_id, name, key, payload, note, by, run_id)
                     out.append(self._row(conn, world_id, name, key))
             except (KeyError, ValueError):
@@ -671,7 +762,7 @@ class WorldLists:
                     continue
                 (n,) = conn.execute(
                     "SELECT COUNT(*) FROM list_entries WHERE world_id = ? AND list = ?"
-                    f" AND status IN ({', '.join('?' * len(declared.review))})",
+                    f" AND {SHOWN} IN ({', '.join('?' * len(declared.review))})",
                     (world_id, declared.name, *declared.review),
                 ).fetchone()
                 if n:
@@ -739,41 +830,121 @@ class WorldLists:
             conn.execute("DELETE FROM world_lists WHERE world_id = ?", (world_id,))
 
 
-def release(conn: sqlite3.Connection, run_id: str, done: bool = False) -> None:
-    """Free every Entry `run_id` holds, on the connection of the transaction that ends it. A
-    fan-out child that ended `done` first moves its Entry to the query's `on_finish`, so no
-    other run can claim it in the status it worked in (the parent's settling then finds it
-    there already). Each Entry adds the run's spend (its family's, ADR 0013) to its `cost_usd`
-    field: the cost of an Entry comes from the runs that worked it."""
-    if done:
+def release(conn: sqlite3.Connection, run_id: str, status: str = "done") -> None:
+    """Free every Entry `run_id` holds, on the connection of the transaction that ends it as
+    `status`. Each shows its own status again: the working status its run showed goes with the
+    hold (issue 652). Each adds the run's spend (its family's, ADR 0013) to its `cost_usd` field:
+    the cost of an Entry comes from the runs that worked it.
+
+    A fan-out child that ended `done` first moves its Entry to the query's `on_finish`, so no
+    other run can claim it in the status it worked in, and drops an unfinished run's label.
+    One that worked an Entry and ended otherwise leaves it as its List says (ADR 0036): what it
+    wrote stays, labelled `unfinished` with the run and how it ended; a failure counts in
+    `failures` with its reason in `failure` and parks the Entry at the list's `max_failures`; an
+    abort, a person's call, moves it to the list's first review status. An Entry already in a
+    done, rejected or published status stays there: what went out is recorded, never undone."""
+    if status == "done":
         _finish(conn, run_id)
-    rows = conn.execute(
-        "SELECT world_id, list, key, fields FROM list_entries WHERE claimed_by = ?", (run_id,)
-    ).fetchall()
+    rows = conn.execute("SELECT * FROM list_entries WHERE claimed_by = ?", (run_id,)).fetchall()
     spent = conn.execute("SELECT spent_usd FROM runs WHERE id = ?", (run_id,)).fetchone()
-    conn.execute(
-        "UPDATE list_entries SET claimed_by = NULL, updated_at = ? WHERE claimed_by = ?",
-        (_now(), run_id),
-    )
     for r in rows:
-        change: dict[str, Any] = {"claimed_by": None}
+        world_id, name, key, kept = r["world_id"], r["list"], r["key"], r["status"]
+        fields = json.loads(r["fields"])
+        before = dict(fields)
         if spent is not None:
-            fields = json.loads(r[3])
             had = fields.get(COST)
             had = had if isinstance(had, int | float) and not isinstance(had, bool) else 0
             fields[COST] = round(had + float(spent[0] or 0), 4)
-            try:
-                text = _fields(fields)
-            except ValueError:  # fields at their cap: the run still ends
-                text = None
-            if text is not None:
-                conn.execute(
-                    "UPDATE list_entries SET fields = ?"
-                    " WHERE world_id = ? AND list = ? AND key = ?",
-                    (text, r[0], r[1], r[2]),
-                )
-                change["fields"] = {COST: fields[COST]}
-        WorldLists._changed(conn, r[0], r[1], r[2], change, "the run ended", "run", run_id)
+        note, to = "the run ended", kept
+        if status == "done":
+            fields.pop(UNFINISHED, None)
+        elif wrote := _wrote(conn, run_id, world_id, name, key):
+            fields[UNFINISHED] = {"run": run_id, "ended": status, "fields": wrote}
+        if status != "done" and _worked(conn, run_id, key):
+            declared = WorldLists._declared(conn, world_id, name)
+            note, to = _ended(conn, declared, run_id, status, kept, fields)
+        try:
+            text = _fields(fields)
+        except ValueError:  # fields at their cap: the run still ends
+            text, fields = r["fields"], before
+        conn.execute(
+            "UPDATE list_entries SET claimed_by = NULL, working = NULL, status = ?, fields = ?,"
+            " updated_at = ? WHERE world_id = ? AND list = ? AND key = ?",
+            (to, text, _now(), world_id, name, key),
+        )
+        change: dict[str, Any] = {"claimed_by": None}
+        if (shown := r["working"] or kept) != to:
+            change |= {"from": shown, "to": to}
+        if moved := {
+            k: fields.get(k) for k in {*fields, *before} if fields.get(k) != before.get(k)
+        }:
+            change["fields"] = moved
+        WorldLists._changed(conn, world_id, name, key, change, note, "run", run_id)
+
+
+def _ended(
+    conn: sqlite3.Connection,
+    declared: WorldList,
+    run_id: str,
+    status: str,
+    kept: str,
+    fields: dict[str, Any],
+) -> tuple[str, str]:
+    """The note and the status for an Entry whose working run ended `status` (failed or
+    aborted), counting a failure in `fields`."""
+    went = declared.published if kept == declared.published else None
+    out = kept in [*declared.done, *declared.rejected] or went is not None
+    stays = f"; it was {'published' if went else kept} before it {status}, so it stays {kept}"
+    if status != "failed":
+        note = f"run {run_id} was aborted"
+        if out:
+            return note + stays, kept
+        if declared.review:
+            return f"{note}, so it waits in {declared.review[0]} for a person", declared.review[0]
+        return note, kept
+    row = conn.execute(
+        "SELECT error FROM run_stages WHERE run_id = ? AND status = 'failed' AND error IS NOT NULL"
+        " ORDER BY idx LIMIT 1",
+        (run_id,),
+    ).fetchone()
+    why = (row[0] if row else "") or "the run failed"
+    had = fields.get(FAILURES)
+    count = (had if isinstance(had, int) and not isinstance(had, bool) else 0) + 1
+    fields[FAILURES] = count
+    fields[FAILURE] = f"run {run_id} failed: {why.splitlines()[0][:300]}"
+    note = fields[FAILURE]
+    if count < declared.max_failures:
+        return note + f"; back in {kept} ({count} of {declared.max_failures} failures)", kept
+    if out:
+        return note + stays, kept
+    if declared.parked:
+        return note + f"; parked after {count} failures", declared.parked
+    return note + f"; after {count} failures no run claims it until a person moves it", kept
+
+
+def _worked(conn: sqlite3.Connection, run_id: str, key: str) -> bool:
+    """Whether `run_id` is the fan-out child that worked the Entry `key`, not a parent that
+    claimed it and never handed it on."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM fanout_items WHERE child_run_id = ? AND json_extract(source, '$.entry')"
+            " = ? LIMIT 1",
+            (run_id, key),
+        ).fetchone()
+        is not None
+    )
+
+
+def _wrote(conn: sqlite3.Connection, run_id: str, world_id: str, name: str, key: str) -> list[str]:
+    """The fields of the Entry the agents of `run_id` set, by name."""
+    rows = conn.execute(
+        "SELECT DISTINCT j.key FROM events e, json_each(e.payload, '$.fields') j"
+        " WHERE e.run_id = ? AND e.type = 'entry.changed' AND e.world_id = ?"
+        " AND json_extract(e.payload, '$.list') = ? AND json_extract(e.payload, '$.key') = ?"
+        " AND json_extract(e.payload, '$.by') != 'run' ORDER BY j.key",
+        (run_id, world_id, name, key),
+    ).fetchall()
+    return [r[0] for r in rows if r[0] not in (COST, UNFINISHED)]
 
 
 def _finish(conn: sqlite3.Connection, run_id: str) -> None:
@@ -793,7 +964,7 @@ def _finish(conn: sqlite3.Connection, run_id: str) -> None:
         "SELECT statuses FROM world_lists WHERE world_id = ? AND name = ?", (world_id, name)
     ).fetchone()
     entry = conn.execute(
-        "SELECT status, claimed_by FROM list_entries WHERE world_id = ? AND list = ? AND key = ?",
+        f"SELECT {SHOWN}, claimed_by FROM list_entries WHERE world_id = ? AND list = ? AND key = ?",
         (world_id, name, key),
     ).fetchone()
     if not status or declared is None or status not in json.loads(declared[0]):
@@ -801,8 +972,8 @@ def _finish(conn: sqlite3.Connection, run_id: str) -> None:
     if entry is None or entry[1] != run_id or entry[0] == status:
         return
     conn.execute(
-        "UPDATE list_entries SET status = ?, updated_at = ? WHERE world_id = ? AND list = ?"
-        " AND key = ?",
+        "UPDATE list_entries SET status = ?, working = NULL, updated_at = ? WHERE world_id = ?"
+        " AND list = ? AND key = ?",
         (status, _now(), world_id, name, key),
     )
     change = {"from": entry[0], "to": status}

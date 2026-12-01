@@ -66,6 +66,8 @@ class ItemView:
     approved: bool = False
     """Approved at its stage's `approve` items gate; a stage with `approve` finishes only once
     every Item is."""
+    retries: int = 0
+    """How often its stage ran it again by itself after its child failed (issue 652)."""
 
 
 POSTED = "posted"

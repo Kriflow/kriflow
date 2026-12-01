@@ -608,7 +608,7 @@ test("a done run can be saved as a workflow; you stay on the run and a link open
 test("the stage rail: each stage wears its kind's glyph or its package's icon, marks its state twice, and a tap selects it", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(at(10)));
-  const items = ["a", "b", "c", "d", "e"].map((key, i) => ({ key, title: key, status: i < 3 ? "done" : "running", approved: false }));
+  const items = ["a", "b", "c", "d", "e"].map((key, i) => ({ key, title: key, status: i < 3 ? "done" : "running", approved: false, retries: 0 }));
   const steps = [
     research("done"),
     stage(1, "fan", "workflow", "running", { ...timed(2, null), items }),

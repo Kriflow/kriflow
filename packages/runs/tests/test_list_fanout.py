@@ -149,16 +149,16 @@ def test_a_failed_child_frees_its_entry_and_an_aborted_family_frees_every_one(
 ) -> None:
     library(runner, wf_reply=[BREAK], wf_slow=[WORK, CHECK])
     parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan(on_start="working")])
-    waiting = at(runner, parent.id, "waiting_gate")  # its items gate: the Item failed
-    assert [i.status for i in waiting.stages[0].items] == ["failed"]
+    done = at(runner, parent.id, "done")  # its Entry went back to the List: no gate (652)
+    assert [(i.status, i.retries) for i in done.stages[0].items] == [("failed", 1)]
     entry = lists.get(WORLD, "tickets", "t-b")
-    assert (entry.status, entry.claimed_by) == ("working", None)
+    assert (entry.status, entry.claimed_by, entry.fields["failures"]) == ("open", None, 2)
 
     by = {"field": "kind", "map": {"billing": "wf_slow", "login": "wf_slow"}}
-    again = fan(take=3, runs_by=by, status=["open", "working"])  # t-b went working above
+    again = fan(take=3, runs_by=by)  # t-b failed as often as the list allows: not claimed
     aborted = runner.start(WORLD, "wf_p", 1, "Inbox", [again])
-    wait_for(lambda: sum(c.status == "waiting_gate" for c in kids(runner, aborted.id)) == 3)
-    assert {lists.get(WORLD, "tickets", k).claimed_by for k in ("t-a", "t-b", "t-c")} == {
+    wait_for(lambda: sum(c.status == "waiting_gate" for c in kids(runner, aborted.id)) == 2)
+    assert {lists.get(WORLD, "tickets", k).claimed_by for k in ("t-a", "t-c")} == {
         c.id for c in kids(runner, aborted.id)
     }
     runner.abort(aborted.id)

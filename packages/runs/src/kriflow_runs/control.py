@@ -53,6 +53,8 @@ from kriflow_runs.model import (
     ChangeProposal,
     Decision,
     Gate,
+    Item,
+    ItemView,
     Pinned,
     PublishPreview,
     Run,
@@ -317,10 +319,13 @@ class RunControl:
         """Start a Fork: a new run of the same workflow version that copies `run_id` (rows and
         files) up to stage `index` and runs on from there. Raises KeyError for an unknown run,
         ValueError for an index outside the run and Illegal when a stage before `index` has
-        not finished."""
+        not finished, or the run is a child, whose Fork the parent would never see (issue 649):
+        its Item goes again from the parent instead."""
         source = self.storage.get_run(run_id)
         if source is None:
             raise KeyError(f"run not found: {run_id}")
+        if problem := in_family(source):
+            raise Illegal(problem)
         if not 0 <= index < len(source.stages):
             raise ValueError(f"stage {index} is not one of the run's {len(source.stages)} stages")
         unfinished = [s for s in source.stages[:index] if s.status not in ("done", "skipped")]
@@ -342,12 +347,15 @@ class RunControl:
         approve: list[str] | None = None,
         send_back: dict[str, str] | None = None,
         by: str | None = None,
+        from_stage: dict[str, str] | None = None,
     ) -> Run:
         """Review the Items of the run's fan-out stage with `approve` (issue 502), at its items
         gate or while some still run. Each Item in `approve` is approved; each in `send_back`
         goes again with its note: its child is forked from the child's first unfinished stage,
-        as `retry_item` does, with the note as a Rerun of that stage, so the stage reads it as
-        a send-back note; its new output replaces the old once it settles. At the gate, a
+        or the stage `from_stage` names for it (issue 649), as `retry_item` does, with the note
+        as a Rerun of that stage, so the stage reads it as a send-back note; its new output
+        replaces the old once it settles. An Item whose Entry went back to its World List
+        (ADR 0036) needs no approval. At the gate, a
         send-back runs the stage again and the gate opens anew once every Item settled; once
         every Item is approved the gate is answered and the stage finishes. Returns the run.
 
@@ -381,8 +389,9 @@ class RunControl:
                     f"Item {key!r} is {views[key].status}; it is sent back once it settles"
                 )
         self.storage.approve_items(run_id, index, visit, approve)
+        at = from_stage or {}
         children = [
-            self._refork(run, index, visit, key, note.strip(), by)
+            self._again(run, index, visit, key, at.get(key), note.strip(), by)
             for key, note in send_back.items()
         ]
         waiting = run.stages[index].status == "waiting"
@@ -390,39 +399,23 @@ class RunControl:
             self._send(run_id, {"action": "decide", "index": index, "retry": True})
         for child in children:  # after the message, so the stage runs again before they end
             self._enqueue(child)
-        left = [v for _, v in self.storage.items(run_id, index, visit) if not v.approved]
+        left = [
+            v
+            for i, v in self.storage.items(run_id, index, visit)
+            if not v.approved and not returned(i, v)
+        ]
         if waiting and not children and not left:
             return self.decide(run_id, choice="approve", by=by)
         return self._run(run_id)
 
-    def _refork(self, run: Run, index: int, visit: int, key: str, note: str, by: str | None) -> Run:
-        """Fork the Item's child from its first unfinished stage (its first, when it finished),
-        in the family, with `note` as a Rerun of that stage, and make the fork the Item's
-        child. The caller enqueues it."""
-        view = {v.key: v for _, v in self.storage.items(run.id, index, visit)}[key]
-        assert view.child is not None
-        source = self._any(view.child.id)
-        at = next((s.index for s in source.stages if s.status not in ("done", "skipped")), 0)
-        fork, at, stages = self._item_fork(source, at, run.id)
-        stage = source.stages[at]
-        change = AppliedChange(
-            new_id("change"), source.id, "rerun", stage.id, at, stage.name, {"note": note},
-            {}, by or "operator", _now(), source.revision + 1,
-        )  # fmt: skip
-        child = self.storage.fork_change(fork, source, at, stages, change)
-        if child is None:
-            raise Illegal(moved(self._any(source.id), source.revision))
-        copy_run_files(self.data_dir, source, child, at)
-        self.storage.set_item(run.id, index, visit, key, "running", child.id)
-        return child
-
-    def retry_item(self, run_id: str, key: str) -> Run:
+    def retry_item(self, run_id: str, key: str, stage: str | None = None) -> Run:
         """Retry one failed Item of a fan-out stage now, while its siblings still run: its
-        child is forked from the child's first unfinished stage (what it finished is kept),
-        stays in the family (same parent, so the same run root and Budget) and becomes the
-        Item's child. Returns the new child. Raises KeyError for an unknown run or Item and
-        Illegal when no fan-out stage of the run is running or the Item has not failed (once
-        every Item settled, the stage's items gate retries instead)."""
+        child is forked from the child's first unfinished stage, or from `stage` (issue 649),
+        keeping what came before, stays in the family (same parent, so the same run root and
+        Budget) and becomes the Item's child. Returns the new child. Raises KeyError for an
+        unknown run or Item and Illegal when no fan-out stage of the run is running, the Item
+        has not failed or a stage before `stage` has not finished (once every Item settled, the
+        stage's items gate retries instead)."""
         run = self._run(run_id)
         index = next((s.index for s in run.stages if s.status == "running"), None)
         if index is None or not fans(self.storage.stage_def(run_id, index)[1].config):
@@ -433,15 +426,65 @@ class RunControl:
             raise KeyError(f"no Item {key!r} in stage {run.stages[index].name}")
         if view.status not in ("failed", "aborted") or view.child is None:
             raise Illegal(f"Item {key!r} is {view.status}; only a failed one is retried")
-        source = self.storage.get_run(view.child.id)
-        if source is None:
-            raise KeyError(f"run not found: {view.child.id}")
-        at = next((s.index for s in source.stages if s.status not in ("done", "skipped")), 0)
-        fork, at, stages = self._item_fork(source, at, run_id)
-        child = self.storage.fork(fork, source, at, stages)
-        copy_run_files(self.data_dir, source, child, at)
-        self.storage.set_item(run_id, index, visit, key, "running", child.id)
+        child = self._again(run, index, visit, key, stage)
         self._enqueue(child)
+        return child
+
+    def _again(
+        self,
+        run: Run,
+        index: int,
+        visit: int,
+        key: str,
+        stage: str | None = None,
+        note: str = "",
+        by: str | None = None,
+        retried: bool = False,
+    ) -> Run:
+        """Run a fan-out Item's settled child again, in the family: fork it from its first
+        unfinished stage (its first, when it finished) or from `stage`, with `note` as a Rerun
+        of that stage when given, make the fork the Item's child and hand it the Item's Entry
+        (issues 649, 652). Never from stage 0 when earlier stages finished, never an orphan.
+        The caller enqueues it. Raises Illegal when `stage` cannot be run from or the Entry is
+        held by another run (the Item then fails saying so)."""
+        item, view = next(
+            (i, v) for i, v in self.storage.items(run.id, index, visit) if v.key == key
+        )
+        assert view.child is not None
+        source = self._any(view.child.id)
+        at = next((s.index for s in source.stages if s.status not in ("done", "skipped")), 0)
+        if stage is not None:
+            at = next((s.index for s in source.stages if stage in (s.name, str(s.index))), -1)
+            if at < 0:
+                raise Illegal(f"{source.name} has no stage {stage!r}")
+            if problem := unforkable(replace(source, parent_run_id=None), at):
+                raise Illegal(problem)
+        fork, at, stages = self._item_fork(source, at, run.id)
+        if note:
+            rerun = source.stages[at]
+            change = AppliedChange(
+                new_id("change"), source.id, "rerun", rerun.id, at, rerun.name, {"note": note},
+                {}, by or "operator", _now(), source.revision + 1,
+            )  # fmt: skip
+            child = self.storage.fork_change(fork, source, at, stages, change)
+            if child is None:
+                raise Illegal(moved(self._any(source.id), source.revision))
+        else:
+            child = self.storage.fork(fork, source, at, stages)
+        copy_run_files(self.data_dir, source, child, at)
+        self.storage.set_item(run.id, index, visit, key, "running", child.id, retried=retried)
+        query = self.storage.stage_def(run.id, index)[1].config.get("from_list") or {}
+        if item.entry is not None and query and self.lists is not None:
+            try:
+                self.lists.hand(
+                    run.world_id, str(query["list"]), item.entry, run.id, child.id,
+                    query.get("on_start") or None,
+                )  # fmt: skip
+            except (KeyError, ValueError) as exc:
+                why = str(exc).strip("'\"")
+                self.storage.save_state(child.id, replace(state_of(child), status="aborted"))
+                self.storage.set_item(run.id, index, visit, key, "failed", None, why)
+                raise Illegal(why) from exc
         return child
 
     def _item_fork(self, source: Run, at: int, parent_id: str) -> tuple[Run, int, list[StageDef]]:
@@ -1466,6 +1509,20 @@ def in_family(run: Run) -> str | None:
     return (
         f"this run is a child of {name}: a Fork of it would not reach {name}. Send its Item"
         f" back (or retry it) from {name}'s gate instead"
+    )
+
+
+def returned(item: Item, view: ItemView) -> bool:
+    """Whether a fan-out Item settled with its Entry back in its World List: a child worked it
+    and failed or was aborted, so the List holds what comes next (ADR 0036), not the stage."""
+    return (
+        item.entry is not None
+        and view.child is not None
+        and view.status
+        in (
+            "failed",
+            "aborted",
+        )
     )
 
 

@@ -262,7 +262,7 @@ class SqliteStorage:
                     {"s": status, "now": now, "error": error, "run": run_id, "i": i},
                 )
             if state.status in ENDED:  # a run that ended holds no Entry (issue 541)
-                release(conn, run_id, done=state.status == "done")
+                release(conn, run_id, state.status)
             saved = self._read(conn, run_id)
             assert saved is not None
             append(conn, _updated(saved))
@@ -463,13 +463,15 @@ class SqliteStorage:
         status: str,
         child_run_id: str | None,
         error: str | None = None,
+        retried: bool = False,
     ) -> None:
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
-                "UPDATE fanout_items SET status = ?, child_run_id = ?, error = ?, approved = 0"
-                " WHERE run_id = ? AND stage_index = ? AND visit = ? AND item_key = ?",
-                (status, child_run_id, error, run_id, index, visit, key),
+                "UPDATE fanout_items SET status = ?, child_run_id = ?, error = ?, approved = 0,"
+                " retries = retries + ? WHERE run_id = ? AND stage_index = ? AND visit = ?"
+                " AND item_key = ?",
+                (status, child_run_id, error, int(retried), run_id, index, visit, key),
             )
             saved = self._read(conn, run_id)
             if saved is not None:
@@ -842,7 +844,7 @@ def _items(
         )  # fmt: skip
         view = ItemView(
             r["item_key"], r["item_title"], r["status"], _link(conn, r["child_run_id"]),
-            r["error"], bool(r["approved"]),
+            r["error"], bool(r["approved"]), r["retries"],
         )  # fmt: skip
         out.append((item, view))
     return out

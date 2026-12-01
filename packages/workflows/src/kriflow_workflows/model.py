@@ -84,10 +84,11 @@ class WorkflowStage:
 
     With `from_list` its Items are the Entries of a World List query instead (issue 541):
     `list`, `status`, `where` (fields equal), `order`, `take` (how many, one when left out),
-    `on_start` and `on_finish` (the status an Entry moves to when its child starts and when it
-    finishes). Each Entry is claimed for the child that works on it, and its file is the
-    child's given input. `runs_by` then picks each Item's workflow from an Entry field through
-    a map (`field`, `map`) instead of one `runs`."""
+    `on_start` (the status an Entry shows while its child works on it, never stored, ADR 0036)
+    and `on_finish` (the status it moves to when its child finishes). Each Entry is claimed for
+    the child that works on it, and its file is the child's given input. `runs_by` then picks
+    each Item's workflow from an Entry field through a map (`field`, `map`) instead of one
+    `runs`."""
 
     name: str
     runs: str

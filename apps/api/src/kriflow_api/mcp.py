@@ -271,7 +271,8 @@ def server(
         description="Fork a run: a new run of the same workflow version that copies it, notes"
         " and artifacts included, up to stage `stage` (0-based) and runs on from there. Every"
         " earlier stage must have finished. A version that fails today's workflow check is"
-        " refused with its violations."
+        " refused with its violations. A child run is refused: its Item goes again from its"
+        " parent (review_items) instead."
     )
     def fork_run(run_id: str, stage: int) -> dict[str, Any]:
         run_of(run_id)
@@ -380,8 +381,8 @@ def server(
         return token.name if token else OPERATOR
 
     @mcp.tool(
-        description="List a world's World Lists with their statuses, done, rejected, review"
-        " and published."
+        description="List a world's World Lists with their statuses, done, rejected, review,"
+        " published, working, parked and max_failures."
     )
     def list_lists(world_id: str) -> list[dict[str, Any]]:
         return listed(world_id, lambda: [asdict(w) for w in world_lists.lists(world_id)])
@@ -391,7 +392,10 @@ def server(
         " order (the first is where an added Entry starts), and which of them count as `done`"
         " and `rejected`, in which Entries wait for a person (`review`: Needs you says so"
         " while any do), and `published`, where an Entry goes when the run holding it"
-        " publishes. Refused when a status some Entry is in would go."
+        " publishes. `working` statuses (like making) only show while a run works on an Entry,"
+        " never stored. `parked` is where an Entry goes once `max_failures` runs (2 by"
+        " default) failed it; it defaults to a status named parked. Refused when a status some"
+        " Entry is in would go."
     )
     def declare_list(
         world_id: str,
@@ -401,13 +405,26 @@ def server(
         rejected: list[str] | None = None,
         review: list[str] | None = None,
         published: str | None = None,
+        working: list[str] | None = None,
+        parked: str | None = None,
+        max_failures: int = 2,
     ) -> dict[str, Any]:
         return listed(
             world_id,
             lambda: asdict(
                 world_lists.declare(
-                    world_id, name, statuses, done, rejected, who(), review, published
-                )
+                    world_id,
+                    name,
+                    statuses,
+                    done,
+                    rejected,
+                    who(),
+                    review,
+                    published,
+                    working,
+                    parked,
+                    max_failures,
+                )  # fmt: skip
             ),
         )
 
@@ -553,17 +570,21 @@ def server(
         description="Review the Items of a run's fan-out stage that has `approve: true`, at its"
         " `approve_items` gate or while some still run. `approve` lists Item keys to approve;"
         " `send_back` maps Item keys to a note: that Item's child run is forked from its first"
-        " unfinished stage (its first when it finished) with the note as that stage's send-back"
-        " note, and its new output replaces the old. Each Item's files are under"
-        " <stage>/artifacts/<item key>/. The stage finishes once every Item is approved."
+        " unfinished stage (its first when it finished), or the stage `from_stage` names for"
+        " it, with the note as that stage's send-back note, and its new output replaces the old."
+        " Each Item's files are under <stage>/artifacts/<item key>/. The stage finishes once"
+        " every Item is approved."
     )
     def review_items(
-        run_id: str, approve: list[str] | None = None, send_back: dict[str, str] | None = None
+        run_id: str,
+        approve: list[str] | None = None,
+        send_back: dict[str, str] | None = None,
+        from_stage: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         run_of(run_id)
         token = CALLER.get()
         by = token.name if token else OPERATOR
-        return run_or_fail(lambda: control.review_items(run_id, approve, send_back, by))
+        return run_or_fail(lambda: control.review_items(run_id, approve, send_back, by, from_stage))
 
     @mcp.tool(
         description="Set a run's Budget in US dollars, the total, not an increment. It covers the"

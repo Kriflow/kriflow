@@ -54,6 +54,7 @@ from kriflow_runs.control import (
     no_previews,
     no_spend,
     queue_name,
+    returned,
     run_folder,
     slot_queue,
     stage_folder,
@@ -975,7 +976,12 @@ def _fan_next(run_id: str, index: int, entering: bool) -> tuple[list[str], str]:
     failed or, with `approve`, not approved: its gate opens; the name stays for DBOS replays).
     On `entering` the stage just became running: its visit's Items are planned, or, on a retry
     from its gate, the failed ones go again (with `approve` only the Items sent back go again,
-    already started by `review_items`)."""
+    already started by `review_items`).
+
+    A failed Item goes again in its family from where its child failed (issues 649, 652), never
+    from its first stage when earlier ones finished. Its stage reruns it once by itself, unless
+    its Entry failed as often as its List allows; an Item whose Entry went back to its List
+    (ADR 0036) needs no person at the gate."""
     runner = _current()
     run = runner.storage.get_run(run_id)
     if run is None:
@@ -990,9 +996,10 @@ def _fan_next(run_id: str, index: int, entering: bool) -> tuple[list[str], str]:
     if not rows:
         rows = _plan(runner, run, index, stage, visit)
     elif entering and not stage.config.get("approve"):
-        for _, view in rows:
+        for _, view in rows:  # one with a child goes again from where it failed, below
             if view.status in ("failed", "aborted"):
-                runner.storage.set_item(run_id, index, visit, view.key, "pending", None)
+                child = view.child.id if view.child else None
+                runner.storage.set_item(run_id, index, visit, view.key, "pending", child)
         rows = runner.storage.items(run_id, index, visit)
     # A child that ended while the stage was not running (one sent back from its gate before
     # the stage ran again) had its end ignored: settle it now.
@@ -1009,7 +1016,16 @@ def _fan_next(run_id: str, index: int, entering: bool) -> tuple[list[str], str]:
     for item, view in rows:
         if held or live >= most:
             break
-        if view.status == "pending":
+        again = view.status == "pending" and view.child is not None
+        by_itself = view.status == "failed" and _retries(runner, run, stage, item, view)
+        if again or by_itself:
+            try:
+                again_of = runner._again  # pyright: ignore[reportPrivateUsage]
+                started.append(again_of(run, index, visit, view.key, retried=by_itself).id)
+                live += 1
+            except Illegal:  # the Item failed saying why; its siblings go on
+                pass
+        elif view.status == "pending":
             try:
                 started.append(_start_item(runner, run, index, visit, item, stage))
                 live += 1
@@ -1020,8 +1036,24 @@ def _fan_next(run_id: str, index: int, entering: bool) -> tuple[list[str], str]:
         return started, "wait"
     _join(runner, run, index, stage_id, [v for _, v in rows])
     approve = bool(stage.config.get("approve"))
-    passed = all(v.status == "done" and (v.approved or not approve) for _, v in rows)
+    passed = all(
+        (v.status == "done" and (v.approved or not approve)) or returned(i, v) for i, v in rows
+    )
     return started, "done" if passed else "failed"
+
+
+def _retries(runner: Runner, run: Run, stage: StageDef, item: Item, view: ItemView) -> bool:
+    """Whether the stage reruns a failed Item by itself: once, when a child worked it, and
+    while its Entry has failures left in its List (ADR 0036)."""
+    if view.child is None or view.retries:
+        return False
+    query = stage.config.get("from_list") or {}
+    if item.entry is None or not query or runner.lists is None:
+        return True
+    try:
+        return not runner.lists.spent(run.world_id, str(query["list"]), item.entry)
+    except KeyError:  # the Entry (or its list) was deleted: nothing to work again
+        return False
 
 
 def _plan(
