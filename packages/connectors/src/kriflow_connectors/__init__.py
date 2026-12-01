@@ -1761,7 +1761,12 @@ class Connectors:
             raise ConnectorError(f"connector '{name}' has no MCP server installed yet")
         # a new key per visit, so a connector that dedupes on it does the rework
         key = f"{stage_id}.{visit}" if visit else stage_id
-        if done is not None and done.status == "failed" and _fixable(connector, done.error):
+        if (
+            done is not None
+            and done.status == "failed"
+            and done.visit == visit  # sent back in this visit; a Rerun is a call of its own
+            and _fixable(connector, done.error)
+        ):
             key = f"{key}.fix"  # called again after the fix: never the refusal from a cache
         elif done is not None and done.status == "running" and connector.kind != "publish":
             key = str(done.request.get("idempotency_key") or key)  # cut off: the same call
@@ -1893,7 +1898,7 @@ class Connectors:
             if connector.kind == "publish" and (why := _unsure(str(exc))) is not None:
                 raise Unsure(_ask(connector, config, why)) from exc
             if (cause := _fixable(connector, str(exc))) is not None:
-                raise Fixable(cause) from exc
+                raise Fixable(str(exc), cause) from exc
             raise
         if response.get("job_id") and response.get("poll"):
             return self.storage.save_call(
@@ -1939,7 +1944,7 @@ class Connectors:
             error = str(answer.get("error") or "the job failed")
             self._fail(call, error)
             if (cause := _fixable(connector, error)) is not None:
-                raise Fixable(cause)
+                raise Fixable(f"{connector.name}: {error}", cause)
             raise ConnectorError(f"{connector.name}: {error}")
         if status == "done":
             if connector.kind == "publish":  # its last answer carries what was posted

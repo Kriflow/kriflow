@@ -8,6 +8,7 @@ import os
 import shutil
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -649,6 +650,66 @@ def test_a_second_fixable_refusal_fails_the_stage_saying_why(
     assert run["status"] == "failed", run
     error = run["stages"][1]["error"]
     assert "final.txt is stale: export again" in error and "again after" in error, error
+    assert len(script.sessions) == 2 and len(_finishes(transport)) == 2
+
+
+def test_a_plain_refusal_after_the_fix_fails_the_stage_saying_it_was_sent_back(
+    tmp_path: Path, transport: Rendering, opened: list[TestClient]
+) -> None:
+    """ADR 0035: a second refusal of the visit, Fixable or not, says the build was sent back
+    once already."""
+    transport.outputs["finish"] = [ConnectorError(STALE), ConnectorError("sketch: out of disk")]
+    script = Script([Say("v1")], [Say("Exported again.")])
+    client, run = build_run(
+        tmp_path, SdkRuntime(transport=script.transport), "{}", opened, transport
+    )
+    assert run["status"] == "failed", run
+    error = run["stages"][1]["error"]
+    assert "out of disk" in error and "again after it was sent back once" in error, error
+
+
+def test_a_restart_after_the_fix_ended_calls_the_render_without_fixing_again(
+    tmp_path: Path, opened: list[TestClient]
+) -> None:
+    """The api dies after the fixing session ended but before the render was called again: the
+    recovered visit calls the render, and the builder is not told the refusal a second time."""
+
+    class Dies(Rendering):
+        armed = crashed = False
+
+        @contextmanager
+        def session(self, connector: Connector, env: dict[str, str]) -> Iterator[Any]:
+            if self.armed and connector.name == "sketch":
+                self.armed, self.crashed = False, True
+                raise Crash()
+            with super().session(connector, env) as call:
+                yield call
+
+    transport = Dies()
+    transport.outputs["finish"] = [ConnectorError(STALE), {"ok": True}]
+    script = Script([Say("v1")], [Say("Exported again.")], [Say("never")])
+    sdk = SdkRuntime(transport=script.transport)
+
+    class Arms:
+        async def run(self, spec: SessionSpec, hooks: SessionHooks) -> SessionEnd:
+            end = await sdk.run(spec, hooks)
+            transport.armed = len(script.sessions) == 2
+            return end
+
+    client, run = build_run(tmp_path, Arms(), "{}", opened, transport, wait=False)
+    until(client, run["id"], lambda _: transport.crashed)
+    time.sleep(0.5)  # the crash leaves the run in flight
+    client.__exit__(None, None, None)
+    opened.remove(client)
+
+    app = create_app(
+        tmp_path / "data", transport=transport, poll_seconds=0.05, retro=False, runtime=Arms()
+    )
+    client = TestClient(app)
+    client.__enter__()
+    opened.append(client)
+    run = settled(client, run["id"])
+    assert run["status"] == "done", run
     assert len(script.sessions) == 2 and len(_finishes(transport)) == 2
 
 

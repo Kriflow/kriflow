@@ -871,7 +871,8 @@ def create_app(
                 if call is not None and call.attempts > started["attempts"]:
                     raise ConnectorError(again(call.error or cause))  # refused after the fix
                 fix = build.refused(renders, cause)
-            builder(previous, template, resume, fix)
+            if not started.get("fixed"):  # a fix session that ended is not told again
+                builder(previous, template, resume, fix)
         arguments = session.get("arguments", {})
         then = {
             "calls": session.get("connector", package.name),
@@ -887,39 +888,44 @@ def create_app(
                 },
             },
         }
+
+        def render() -> None:
+            """Calls the render; after a fix, any refusal but an abort fails the stage, saying
+            the build was sent back once already (ADR 0035)."""
+            try:
+                registry.run_stage(run.world_id, run.id, stage_id, then, run.send_backs, recorded)
+            except JobCancelled:
+                raise
+            except ConnectorError as exc:
+                if not started.get("fixing"):
+                    raise
+                said = exc.cause if isinstance(exc, Fixable) else str(exc)
+                raise ConnectorError(again(said)) from exc
+
         try:
-            registry.run_stage(run.world_id, run.id, stage_id, then, run.send_backs, recorded)
+            render()
         except Fixable as exc:
             # A cause the build can fix (issue 651, ADR 0035): back to the builder once, inside
             # the run's budget, then called again; recorded first, so a restart goes on with it.
             if taken:
-                raise ConnectorError(f"{renders} refused the build: {exc}") from exc
-            if started.get("fixing"):
-                raise ConnectorError(again(str(exc))) from exc
+                raise ConnectorError(f"{renders} refused the build: {exc.cause}") from exc
             refused = registry.call_for(stage_id)
-            started = {
-                "visit": run.send_backs,
-                "session": None,
-                "template": template,
-                "previous": None,
-                **started,
-                "fixing": str(exc),
-                "attempts": refused.attempts if refused is not None else 0,
-            }
+            attempts = refused.attempts if refused is not None else 0
+            started = {**started, "fixing": exc.cause, "attempts": attempts}
             mark.write_text(json.dumps(started))
             said = (
-                f"{renders} refused the build: {exc}. The builder is told and fixes it, once;"
-                f" then {renders} is called again."
+                f"{renders} refused the build: {exc.cause}. The builder is told and fixes it,"
+                f" once; then {renders} is called again."
             )
             whiteboard.log(stage_id, build.AGENT, "session", said)
-            kept = started["previous"]
+            kept = started.get("previous")
             previous = project.with_name(kept) if kept else None
             resume = builder_session(run.id, stage_id) is not None
-            builder(previous, started["template"], resume, build.refused(renders, str(exc)))
-            try:
-                registry.run_stage(run.world_id, run.id, stage_id, then, run.send_backs, recorded)
-            except Fixable as second:
-                raise ConnectorError(again(str(second))) from second
+            fix = build.refused(renders, exc.cause)
+            builder(previous, started.get("template", template), resume, fix)
+            started["fixed"] = True
+            mark.write_text(json.dumps(started))
+            render()
         if runner.storage.stop_of(run.id) == "pause":  # sent during the render, which ran on
             said = (
                 "The run was paused during the render, so it pauses now that the render is done."
