@@ -170,7 +170,8 @@ def test_the_builder_writes_the_build_and_the_render_makes_the_video(
     # the CLI keeps the api's sign-in even when a connector declares it (else "Not logged
     # in"); only its Bash commands lose it, in the sandbox
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in options.env
-    denied = {c["name"] for c in (options.sandbox or {})["credentials"]["envVars"]}
+    sandboxed: Any = options.sandbox or {}
+    denied = {c["name"] for c in sandboxed["credentials"]["envVars"]}
     assert {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} <= denied
     store = str((tmp_path / "data/pnpm-store").resolve())  # one pnpm store for every build
     assert options.env["pnpm_config_store_dir"].endswith("/data/pnpm-store")
