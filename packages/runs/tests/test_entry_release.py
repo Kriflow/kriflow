@@ -183,19 +183,22 @@ def test_failures_count_across_runs_up_to_the_lists_limit(
     runner: Runner, desk: Desk, lists: WorldLists
 ) -> None:
     """Rule 3: below the limit the Entry goes back to its queue and the next run claims it.
-    A list without a parked status still stops claiming it at the limit."""
+    A list declared without a parked status gains one when a fan-out claims from it, so the
+    Entry parks at the limit there too."""
     lists.declare(WORLD, "tickets", STATUSES[:-1], working=["working"], max_failures=3)
     library(runner, LOOK, CHECK)
     desk.failing["t-b", "check"] = 9
     first = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
     at(runner, first.id, "done")
+    declared = lists.get_list(WORLD, "tickets")
+    assert (declared.statuses[-1], declared.parked) == ("parked", "parked")
     entry = lists.get(WORLD, "tickets", "t-b")
     assert (entry.status, entry.fields["failures"]) == ("open", 2)
 
     second = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
     at(runner, second.id, "done")
     entry = lists.get(WORLD, "tickets", "t-b")
-    assert (entry.status, entry.fields["failures"]) == ("open", 3)  # no parked status here
+    assert (entry.status, entry.fields["failures"]) == ("parked", 3)
     assert desk.count("t-b")["check"] == 3  # its second run tried it once: the limit
     third = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
     at(runner, third.id, "done")
@@ -204,6 +207,16 @@ def test_failures_count_across_runs_up_to_the_lists_limit(
 
     lists.set_status(WORLD, "tickets", ["t-b"], "open", note="fixed the template")
     assert "failures" not in lists.get(WORLD, "tickets", "t-b").fields  # a person's move
+
+
+def test_only_a_run_end_or_a_person_writes_the_failure_fields(lists: WorldLists) -> None:
+    """Rule 3: `failures`, `failure` and `unfinished` bound and label a run's work, so an agent
+    of a run cannot write them (it could reset the bound); a person can."""
+    for field in ("failures", "failure", "unfinished"):
+        with pytest.raises(ValueError, match=f"{field}"):
+            lists.set_fields(WORLD, "tickets", "t-b", {field: None}, by="agent", run_id="run_x")
+    lists.set_fields(WORLD, "tickets", "t-b", {"failures": 1, "draft": "d"}, by="operator")
+    assert lists.get(WORLD, "tickets", "t-b").fields["failures"] == 1
 
 
 def test_a_persons_abort_returns_the_entry_to_review_with_a_note(
