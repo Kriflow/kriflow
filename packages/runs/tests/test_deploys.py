@@ -303,7 +303,8 @@ def test_a_run_whose_workflow_raises_ends_stuck_at_once(
         assert ended is not None
         why = ended.stages[1].error or ""
         assert why.startswith("Stuck:") and "RuntimeError: replay diverged" in why
-        assert "run.ended" in [e.type for e in notifier.events]
+        # saved failed before it is notified, so the event may come just after
+        wait_for(lambda: "run.ended" in [e.type for e in notifier.events])
         with pytest.raises(Illegal):
             r.decide(run.id)
     finally:
