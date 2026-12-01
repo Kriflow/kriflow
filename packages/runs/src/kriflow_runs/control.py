@@ -644,7 +644,7 @@ class RunControl:
                     " check it and confirm again"
                 )
         answer = "send_back" if send_back_to else "approve"
-        if person:  # refused here, before anything is written; moved once the answer is sent
+        if person:  # refused here, before anything is written
             self._move_entries(run, stage, answer, by, note, check=True)
         decision = Decision(
             new_id("dec"),
@@ -670,6 +670,11 @@ class RunControl:
             message["to"] = event.to
         if isinstance(event, ItemsRetried):
             message["retry"] = True
+        # Moved before the send: the run may read the answer, end and free its Entries (or move
+        # them `on_finish`) before this goes on. A send that fails leaves them moved, which the
+        # gate's next answer moves again.
+        if person:
+            self._move_entries(run, stage, answer, by, note)
         try:
             self._send(run_id, message)
         except Exception:
@@ -677,9 +682,7 @@ class RunControl:
             self.storage.remove_decision(decision.id)
             Path(decision.path).unlink(missing_ok=True)
             raise
-        if person:
-            self._move_entries(run, stage, answer, by, note)
-        return self._run(run_id)
+        return self._any(run_id)  # the run may have ended already
 
     def propose(self, run_id: str, change: RunChange) -> ChangeProposal:
         """What `change` would do to the run, writing nothing: the stage's config before and

@@ -199,6 +199,16 @@ class _Halted(Exception):
     """A pause or abort, not the Budget, stopped the stage's agents (`check_stop`)."""
 
 
+class _AbortedFirst(Exception):
+    """The run's stop is abort, so the stage never starts (kriflow#648): the run ends aborted
+    whatever else its queue holds ahead of the abort."""
+
+
+MOVES_ON = (GateAnswered, SentBack, ItemsRetried, Rerun, Skip, Resumed, BudgetAdded)
+"""A person's messages that move a run on. An abort recorded on the run beats each one queued
+ahead of it (kriflow#648, ADR 0034)."""
+
+
 class _Shutdown(BaseException):
     """Leaves a workflow PENDING so the next launch recovers it. DBOS records a workflow's
     Exception as its outcome, but lets a BaseException through unrecorded, like a crash."""
@@ -598,6 +608,9 @@ def _go(run_id: str) -> str:
             events = [e for e in [_as_event(_wait(run_id))] if e is not None]
             continue
         event, events = events[0], events[1:]
+        # Read only for a person's message, so runs that took one before this replay as they ran.
+        if isinstance(event, MOVES_ON) and DBOS.patch("abort-wins") and _aborted(run_id):
+            event = Aborted()  # its own message, queued behind, is never read: the run ended
         if isinstance(event, _ChildEnded):
             taken = _take(run_id, event.child_run_id, event.status)
             if taken is None:
@@ -658,6 +671,12 @@ def _go(run_id: str) -> str:
                 continue
             try:
                 child = _start_child(run_id, index)
+            except _AbortedFirst:
+                events = [Aborted()]
+                continue
+            except _Halted:  # paused: the stage waits for the resume, its pause message drains
+                events = [*_drain(run_id), StageStopped(index)]
+                continue
             except Exception as exc:
                 events = [*_drain(run_id), StageFailed(index)]
                 error = f"{type(exc).__name__}: {exc}"
@@ -689,6 +708,7 @@ OUTCOMES_OF: dict[str, Callable[[int], RunEvent]] = {
     "finished": StageFinished,
     "raised": GateRaised,
     "stopped": StageStopped,  # a pause or abort stopped the agents; its message drains too
+    "aborted": lambda _index: Aborted(),  # the run's stop was abort before the stage started
     "over": BudgetSpent,  # the agents stopped; the stage waits at a budget gate
     "failed": StageFailed,  # a failed stage fails the run; the error lands on the stage
 }
@@ -712,6 +732,8 @@ def _run_stage(run_id: str, index: int) -> tuple[str, str | None]:
         return "raised", raised if isinstance(raised, str) else None
     except _Halted:
         return "stopped", None
+    except _AbortedFirst:
+        return "aborted", None
     except OverBudget:
         return "over", None
     except Exception as exc:
@@ -754,9 +776,9 @@ def _at_work_on(run_id: str, index: int) -> Iterator[None]:
 
 @DBOS.step(name="swarmify.ready")
 def _ready(run_id: str, start: RunState | None) -> bool:
-    """False when a pause or abort came while the stage waited for its slot."""
+    """False when a pause came while the stage waited for its slot. An abort `_execute` ends."""
     runner = _current()
-    if runner.storage.stop_of(run_id):
+    if runner.storage.stop_of(run_id) == "pause":
         return False
     if start is not None:
         run = runner.storage.get_run(run_id)
@@ -898,6 +920,7 @@ def _start_child(run_id: str, index: int) -> str:
         raise KeyError(f"run not found: {run_id}")
     if (child := run.stages[index].child) is not None:
         return child.id
+    _not_stopped(runner, run_id)
     pin = _child_pin(runner, run)
     _, stage = runner.storage.stage_def(run_id, index)
     pinned = pin(str(stage.config.get("runs") or ""))
@@ -1331,6 +1354,7 @@ def _execute(run_id: str, index: int) -> bool | str:
     """True when the stage raised a gate of its own instead of finishing (a retro's proposal),
     or the question it asks there (a connector stage's `posted` gate)."""
     runner = _current()
+    _not_stopped(runner, run_id)
     stage_id, stage = runner.storage.stage_def(run_id, index)
     calls: dict[str, Callable[[Run, str, StageDef], Any] | None] = {
         "connector": runner.connector,
@@ -1357,6 +1381,23 @@ def _execute(run_id: str, index: int) -> bool | str:
         if runner.storage.stop_of(run_id):  # read in the step, so a replay sees the same answer
             raise _Halted() from None
         raise
+
+
+def _not_stopped(runner: Runner, run_id: str) -> None:
+    """No stage starts, a publish least of all, on a run whose stop is set (kriflow#648), on
+    every path: with or without a run slot, after a restart, an adoption or any event that came
+    ahead of the stop's own message. Called inside the step that starts it, so a replay sees
+    the same answer."""
+    match runner.storage.stop_of(run_id):
+        case "abort":
+            raise _AbortedFirst()
+        case "pause":
+            raise _Halted()
+
+
+@DBOS.step(name="swarmify.aborted")
+def _aborted(run_id: str) -> bool:
+    return _current().storage.stop_of(run_id) == "abort"
 
 
 def _gated(runner: Runner, run: Run, index: int) -> bool:

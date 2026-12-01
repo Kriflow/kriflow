@@ -9,7 +9,7 @@ import pytest
 from dbos import DBOS
 from pytest import MonkeyPatch
 
-from kriflow_runs import Run, RunControl, Runner, SqliteStorage, StageDef, control, runner
+from kriflow_runs import Pinned, Run, RunControl, Runner, SqliteStorage, StageDef, control, runner
 from kriflow_runs.machine import GateAnswered, Illegal, RunState
 from runs_fakes import FakeConnector, FakeNotifier, wait_for
 
@@ -37,19 +37,27 @@ def mcp(storage: SqliteStorage, tmp_path: Path, notifier: FakeNotifier) -> RunCo
 
 
 def at_gate_under_old_version(
-    storage: SqliteStorage, connector: FakeConnector, tmp_path: Path, monkeypatch: MonkeyPatch
+    storage: SqliteStorage,
+    connector: FakeConnector,
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    version: str = "5",
+    slots: bool = True,
 ) -> list[Run]:
-    """Two runs waiting at their gate, started by an app of application version "5"."""
+    """Two runs waiting at their gate, started by an app of application `version`, with stage
+    slots or, like run_01M7GWZP... (started 2026-11-16), by the code before them (#486)."""
     with monkeypatch.context() as m:
-        m.setattr(runner, "APP_VERSION", "5")
-        m.setattr(control, "APP_VERSION", "5")  # what `stranded` judges by
+        m.setattr(runner, "APP_VERSION", version)
+        m.setattr(control, "APP_VERSION", version)  # what `stranded` judges by
+        if not slots:
+            m.setattr(DBOS, "patch", staticmethod(lambda _name: False))
         old = make(storage, connector, tmp_path)
         old.launch()
         runs = [old.start("world_1", "wf_1", 1, f"Old {i}", STAGES) for i in range(2)]
         for run in runs:
             wait_for(lambda run_id=run.id: status(storage, run_id) == "waiting_gate")
         versions = {w.app_version for w in DBOS.list_workflows(workflow_ids=[r.id for r in runs])}
-        assert versions == {"5"}
+        assert versions == {version}
         old.shutdown()
     return runs
 
@@ -100,6 +108,80 @@ def test_an_abort_queued_for_an_orphaned_run_ends_it_aborted_after_the_deploy(
     finally:
         new.shutdown()
     assert [name for _, name in connector.calls].count("post") == 0
+
+
+@pytest.mark.parametrize("slots", [True, False])
+@pytest.mark.parametrize("version", ["5", "6"], ids=["adopted", "recovered"])
+def test_an_answer_queued_ahead_of_an_abort_never_moves_the_run_on(
+    tmp_path: Path,
+    storage: SqliteStorage,
+    connector: FakeConnector,
+    notifier: FakeNotifier,
+    monkeypatch: MonkeyPatch,
+    version: str,
+    slots: bool,
+) -> None:
+    """kriflow#648: run_01M7GWZP... had a gate answer queued on 2026-11-24 and an abort after it.
+    Adopted at the deploy of 4830ae4 it read the answer first and published again. A recorded
+    abort wins over any answer queued ahead of it, after an adoption (version 5) as after an
+    ordinary restart (version 6): the run ends aborted, its gate never answered, and no stage
+    runs."""
+    run, _ = at_gate_under_old_version(storage, connector, tmp_path, monkeypatch, version, slots)
+    outside = mcp(storage, tmp_path, notifier)
+    outside.decide(run.id)
+    outside.client.send(run.id, {"action": "abort"}, topic="control")  # as `abort` does when a
+    storage.set_stop(run.id, "abort")  # workflow will read it, and as the old code always did
+    outside.close()
+    calls = len(connector.calls)
+
+    new = make(storage, connector, tmp_path, notifier)
+    new.launch()
+    try:
+        wait_for(lambda: status(storage, run.id) == "aborted")
+    finally:
+        new.shutdown()
+    ended = storage.get_run(run.id)
+    assert ended is not None and [s.status for s in ended.stages] == ["done", "failed", "pending"]
+    assert connector.calls[calls:] == []
+    closed = [e.payload["resolution"] for e in notifier.events if e.type == "gate.closed"]
+    assert closed == [{"outcome": "aborted"}]
+
+
+@pytest.mark.parametrize("slots", [True, False])
+@pytest.mark.parametrize("kind", ["connector", "workflow"])
+def test_no_stage_starts_on_a_run_whose_stop_is_set(
+    tmp_path: Path,
+    storage: SqliteStorage,
+    notifier: FakeNotifier,
+    monkeypatch: MonkeyPatch,
+    slots: bool,
+    kind: str,
+) -> None:
+    """Whatever event moves the run on first (here the end of the stage before, as a child
+    run's end can come ahead of its parent's abort), a stage whose run has its stop set never
+    starts, a publish least of all: the run ends aborted there, before its abort is read."""
+    stages = [StageDef("render", "connector"), StageDef("post", kind, {"runs": "wf_post"})]
+
+    def connector(run: Run, stage_id: str, stage: StageDef) -> None:
+        calls.append(stage.name)
+        if stage.name == "render":
+            storage.set_stop(run.id, "abort")  # its message not sent yet
+
+    calls: list[str] = []
+    if not slots:
+        monkeypatch.setattr(DBOS, "patch", staticmethod(lambda _name: False))
+    r = make(storage, connector, tmp_path, notifier)  # type: ignore[arg-type]
+    r.pin = lambda _wf: Pinned("world_1", "wf_post", 1, "Post", [StageDef("post", "connector")])
+    r.launch()
+    try:
+        run = r.start("world_1", "wf_1", 1, "Stopped", stages)
+        wait_for(lambda: status(storage, run.id) == "aborted")
+    finally:
+        r.shutdown()
+    assert calls == ["render"]
+    ended = storage.get_run(run.id)
+    assert ended is not None and [s.status for s in ended.stages] == ["done", "failed"]
+    assert ended.stages[1].child is None  # a workflow stage starts no child run either
 
 
 def test_abort_from_outside_ends_a_run_of_another_version_at_once(

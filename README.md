@@ -317,7 +317,10 @@ a paused stage goes back to pending and runs again on resume, its agents resumin
 an aborted one fails. A connector stage, or a stage waiting on a child run, is not stopped midway:
 the pause lands when it finishes. Abort cascades to child runs. A run whose workflow is not
 there to read the abort (a queued run, or one whose workflow is gone, ended or of another
-application version) is ended aborted at once by whoever aborts it. The MCP server
+application version) is ended aborted at once by whoever aborts it. A person's abort always wins
+(ADR 0034): once a run's stop is abort, no gate answer, send-back, resume or Run Change queued
+ahead of the abort moves it on, and no stage starts, a publish least of all, on any path (with or
+without a run slot, after a restart or an adoption); the run ends aborted instead. The MCP server
 exposes `list_gates`, `decide_gate`, `pause_run`, `resume_run`, `abort_run` and `get_run`; it acts
 on the API process's runs through DBOS's system database, so it needs the API running. It also
 has `start_run` (the start body's fields), `fork_run` (`run_id`, `stage`) and `list_artifacts`
