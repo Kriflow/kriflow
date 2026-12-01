@@ -9,8 +9,8 @@ import pytest
 from dbos import DBOS
 from pytest import MonkeyPatch
 
-from kriflow_runs import Run, RunControl, Runner, SqliteStorage, StageDef, runner
-from kriflow_runs.machine import RunState
+from kriflow_runs import Run, RunControl, Runner, SqliteStorage, StageDef, control, runner
+from kriflow_runs.machine import GateAnswered, Illegal, RunState
 from runs_fakes import FakeConnector, FakeNotifier, wait_for
 
 STAGES = [StageDef("render", "connector"), StageDef("pick", "gate"), StageDef("post", "connector")]
@@ -42,6 +42,7 @@ def at_gate_under_old_version(
     """Two runs waiting at their gate, started by an app of application version "5"."""
     with monkeypatch.context() as m:
         m.setattr(runner, "APP_VERSION", "5")
+        m.setattr(control, "APP_VERSION", "5")  # what `stranded` judges by
         old = make(storage, connector, tmp_path)
         old.launch()
         runs = [old.start("world_1", "wf_1", 1, f"Old {i}", STAGES) for i in range(2)]
@@ -190,3 +191,63 @@ def test_launch_ends_a_live_run_no_workflow_will_read_as_stuck(
         wait_for(lambda: status(storage, fine.id) == "done")
     finally:
         second.shutdown()
+
+
+def test_a_run_whose_workflow_raises_ends_stuck_at_once(
+    tmp_path: Path,
+    storage: SqliteStorage,
+    connector: FakeConnector,
+    notifier: FakeNotifier,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """As a replay that leaves its recorded steps does (DBOSUnexpectedStepError): the run ends
+    failed, stuck, when its workflow dies, not at the next launch, and takes no more answers."""
+    r = make(storage, connector, tmp_path, notifier=notifier)
+    r.launch()
+    try:
+        run = r.start("world_1", "wf_1", 1, "Dies", STAGES)
+        wait_for(lambda: status(storage, run.id) == "waiting_gate")
+        real = runner.transition
+
+        def dies(kinds, state, event):  # type: ignore[no-untyped-def]
+            if isinstance(event, GateAnswered):
+                raise RuntimeError("replay diverged")
+            return real(kinds, state, event)
+
+        monkeypatch.setattr(runner, "transition", dies)
+        r.decide(run.id)
+        wait_for(lambda: status(storage, run.id) == "failed")
+        ended = storage.get_run(run.id)
+        assert ended is not None
+        why = ended.stages[1].error or ""
+        assert why.startswith("Stuck:") and "RuntimeError: replay diverged" in why
+        assert "run.ended" in [e.type for e in notifier.events]
+        with pytest.raises(Illegal):
+            r.decide(run.id)
+    finally:
+        r.shutdown()
+
+
+def test_launch_goes_on_when_one_stuck_run_cannot_be_ended(
+    tmp_path: Path,
+    storage: SqliteStorage,
+    connector: FakeConnector,
+    notifier: FakeNotifier,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    bad, good = orphan(storage, "run_bad"), orphan(storage, "run_good")
+    real = RunControl.end_stuck
+
+    def end_stuck(self: RunControl, run: Run, why: str, cancel: bool = True) -> Run:
+        if run.id == bad.id:
+            raise RuntimeError("database is locked")
+        return real(self, run, why, cancel)
+
+    monkeypatch.setattr(RunControl, "end_stuck", end_stuck)
+    r = make(storage, connector, tmp_path, notifier=notifier)
+    r.launch()  # does not raise
+    try:
+        assert status(storage, bad.id) == "waiting_gate"
+        assert status(storage, good.id) == "failed"
+    finally:
+        r.shutdown()

@@ -1882,7 +1882,8 @@ Agent SDK bundles, linked to `/usr/local/bin/claude` for graphify.
   to a run workflow's steps goes through `DBOS.patch`), and at launch the api adopts every run
   workflow left pending under another version, so it reads the gate answers and aborts sent
   meanwhile. A live run with no workflow that will ever read it ends failed, its stage saying
-  `Stuck: ...` and that a fork goes on, with `run.ended` notified.
+  `Stuck: ...` and that a fork goes on, with `run.ended` notified: at launch, or at once when
+  its workflow raises (a replay that left its recorded steps), so no answer is taken for it.
 - Sign-in is enforced in one place, the api (`auth.py`). `web` passes `/api` and `/mcp`
   straight through and serves the skin's static files to anyone, so the sign-in page loads; no
   data comes back without a session or, on `/mcp`, an API token. While the api is down the

@@ -92,12 +92,13 @@ def no_spend(_run_ids: list[str]) -> float:
 
 
 APP_NAME = "swarmify"
+"""The DBOS application: the API process launches it; the client acts on its behalf."""
 APP_VERSION = "6"
 """The DBOS application version of every run workflow. Never changes (ADR 0034): DBOS recovers and
 dequeues only the workflows of the running version, so a new one would strand runs in flight. A
 change to a workflow's steps goes through `DBOS.patch` instead, and `Runner.launch` adopts any
-workflow still left under another version."""
-"""The DBOS application: the API process launches it; the client acts on its behalf."""
+workflow still left under another version. A workflow with no version (NULL) DBOS recovers and
+dequeues under any version, so it is never adopted and never stranded for its version."""
 SCHEDULE_PREFIX = "wf-"
 SCHEDULED_WORKFLOW = "swarmify.scheduled"
 """The DBOS workflow a schedule fires (registered in `runner`); it starts a run of the
@@ -1127,10 +1128,24 @@ class RunControl:
             return f"its workflow is of application version {flow.app_version}, not {APP_VERSION}"
         return None
 
-    def _end_here(self, before: Run, state: RunState, error: str | None = None) -> Run:
-        """End a run no workflow will end: cancel its workflow, so no launch brings it back,
-        then save, record and notify the end as the workflow would, and tell its parent."""
-        self.client.cancel_workflow(before.id)
+    def end_stuck(self, run: Run, why: str, cancel: bool = True) -> Run:
+        """End a live run no workflow will read as failed, stuck, so it never waits silently:
+        its running or waiting stage says `why` and that a fork goes on (ADR 0034)."""
+        log.warning("run %s is stuck and ends failed: %s", run.id, why)
+        stages = tuple("failed" if s.status in ("running", "waiting") else s.status
+                       for s in run.stages)  # fmt: skip
+        error = f"Stuck: no workflow will read this run's messages ({why}). Fork it to go on."
+        state = replace(state_of(run), status="failed", stages=stages)
+        return self._end_here(run, state, error, cancel)
+
+    def _end_here(
+        self, before: Run, state: RunState, error: str | None = None, cancel: bool = True
+    ) -> Run:
+        """End a run no workflow will end: cancel its workflow (unless it is that workflow
+        dying), so no launch brings it back, then save, record and notify the end as the
+        workflow would, and tell its parent."""
+        if cancel:
+            self.client.cancel_workflow(before.id)
         ended = self.storage.save_state(before.id, state, error)
         if ended is None:
             raise KeyError(f"run not found: {before.id}")

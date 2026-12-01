@@ -283,15 +283,14 @@ class Runner(RunControl):
         gone or ended while the run reads live), so it never waits silently: its stage says
         why and that a fork goes on. Call after `adopt`, which gives queued runs a workflow."""
         for run_id in self.storage.active_run_ids():
-            why = self.stranded(run_id)  # before the run is read, as `abort` asks it
-            run = self.storage.get_run(run_id)
-            if why is None or run is None or run.status in TERMINAL or run.status == "queued":
-                continue
-            log.warning("run %s is stuck and ends failed: %s", run_id, why)
-            stages = tuple("failed" if s.status in ("running", "waiting") else s.status
-                           for s in run.stages)  # fmt: skip
-            error = f"Stuck: no workflow will read this run's messages ({why}). Fork it to go on."
-            self._end_here(run, replace(state_of(run), status="failed", stages=stages), error)
+            try:
+                why = self.stranded(run_id)  # before the run is read, as `abort` asks it
+                run = self.storage.get_run(run_id)
+                if why is None or run is None or run.status in TERMINAL or run.status == "queued":
+                    continue
+                self.end_stuck(run, why)
+            except Exception:  # one bad row never keeps the api from starting
+                log.exception("run %s: could not end it as stuck", run_id)
 
     def drain(self, seconds: float = DRAIN_SECONDS) -> Drain:
         """Start no more stages and let those at work finish, for up to `seconds`. A drain
@@ -562,6 +561,29 @@ def _start_tick(workflow_id: str, fired_at: str) -> tuple[str, str] | None:
 
 @DBOS.workflow(name="swarmify.run")
 def execute_run(run_id: str) -> str:
+    try:
+        return _go(run_id)
+    except Exception as exc:
+        _died(run_id, exc)
+        raise
+
+
+def _died(run_id: str, exc: Exception) -> None:
+    """The run's workflow raised, so nothing will read its messages again: end the run as
+    stuck now rather than at the next launch, so it never waits silently and no answer is
+    taken for it (ADR 0034). Not a step: a replay that left the recorded steps (a
+    DBOSUnexpectedStepError) would leave them again at any next step."""
+    try:
+        runner = _current()
+        run = runner.storage.get_run(run_id)
+        if run is not None and run.status not in TERMINAL:
+            runner.end_stuck(run, f"its workflow raised {type(exc).__name__}: {exc}", False)
+    except Exception:
+        log.exception("run %s: its workflow raised and the run could not be ended", run_id)
+
+
+def _go(run_id: str) -> str:
+    """The body of `execute_run`."""
     kinds, status, stages, send_backs, parent, over_budget = _load(run_id)
     if status in TERMINAL:  # aborted between dequeue and load: nothing to run or wait for
         return status
