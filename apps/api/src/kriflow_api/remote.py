@@ -43,6 +43,7 @@ SAID = {
     "confirmed": "Confirmed",
     "answered": "Answered",
     "budget_added": "Budget raised",
+    "settled": "Settled",
 }
 
 

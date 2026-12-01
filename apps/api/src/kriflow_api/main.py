@@ -1031,11 +1031,11 @@ def create_app(
                 **{k: out[k] for k in ("already_posted", "recorded_by") if out[k]},
             },
         )
-        if out["links"] and out["public"] is not False:  # a private draft is not published
-            try:  # the post is out: a failure here must not fail the stage and post again
-                lists_svc.published(run.world_id, run.id, out["links"])
-            except Exception:
-                log.warning("run %s posted, but its Entries did not move", run.id, exc_info=True)
+        try:  # the post is out, a private upload too (issue 656): a failure here must not
+            # fail the stage and post again
+            lists_svc.published(run.world_id, run.id, out["links"], out["public"])
+        except Exception:
+            log.warning("run %s posted, but its Entries did not move", run.id, exc_info=True)
 
     def connector_stage(run: Run, stage_id: str, stage: StageDef) -> str | None:
         try:

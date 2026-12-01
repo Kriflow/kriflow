@@ -1775,6 +1775,8 @@ def gate_closed(before: Run, after: Run) -> Event | None:
         }
         if len(decision.artifacts) > 1:
             resolution["picked"] = [decision.titles.get(a, a) for a in decision.artifacts]
+    elif after.status != "aborted":  # an items gate settled again at launch (issue 656)
+        resolution = {"outcome": "settled", "by": "Kriflow"}
     return Event.new(
         "gate.closed",
         world_id=after.world_id,

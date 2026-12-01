@@ -242,7 +242,10 @@ def test_publishing_moves_the_held_entry_to_the_published_status_with_its_links(
     lists.published(WORLD, "run_1", {"forum": "https://f.example/1"})
     (moved,) = lists.published(WORLD, "run_1", {"mail": "https://m.example/1"})
     assert (moved.key, moved.status) == ("t-b", "closed")
-    assert moved.fields["links"] == {"forum": "https://f.example/1", "mail": "https://m.example/1"}
+    assert moved.fields["posted"] == {
+        "links": {"forum": "https://f.example/1", "mail": "https://m.example/1"},
+        "public": {"forum": None, "mail": None},
+    }
     with pytest.raises(ValueError, match="published must be declared"):
         lists.declare(WORLD, "tickets", STATUSES, published="sent")
 

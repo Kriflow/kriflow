@@ -8,6 +8,7 @@ A non-video example: support tickets, each worked by a child run of three stages
 check). Real DBOS on SQLite; fake pin and connector behind it."""
 
 import shutil
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -25,7 +26,9 @@ from kriflow_runs import (
     StageDef,
     WorldLists,
 )  # fmt: skip
-from runs_fakes import wait_for
+from kriflow_runs import runner as runs_runner
+from kriflow_runs.control import defs
+from runs_fakes import FakeNotifier, wait_for
 
 WORLD = "world_a"
 STATUSES = ["open", "working", "review", "closed", "rejected", "parked"]
@@ -272,7 +275,7 @@ def test_a_published_entry_stays_published_when_its_run_fails_after(
     parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
     at(runner, parent.id, "done")
     entry = lists.get(WORLD, "tickets", "t-b")
-    assert (entry.status, entry.fields["links"], entry.fields["failures"]) == (
+    assert (entry.status, entry.fields["posted"]["links"], entry.fields["failures"]) == (
         "closed", {"forum": "https://f/1"}, 2,
     )  # fmt: skip
     assert "published before it failed" in notes(lists, "t-b")[-1]
@@ -375,3 +378,230 @@ def test_migration_derives_working_statuses_and_frees_entries_stuck_in_them(
     last = lists.history(WORLD, "topics", "stuck")[-1].payload
     assert (last["from"], last["to"], last["by"]) == ("making", "approved", "kriflow")
     assert "issue 652" in last["note"]
+
+
+def test_a_private_upload_publishes_the_entry_with_its_link_and_says_it_is_not_public(
+    lists: WorldLists,
+) -> None:
+    """Issue 656: three SystemDesign topics were uploaded to YouTube as private videos and stayed
+    in their working status. A post that went through publishes its Entry, a private one too,
+    and records where it went and whether everyone can see it. Fields at their cap still move."""
+    lists.declare(WORLD, "tickets", STATUSES, done=["closed"], published="closed")
+    lists.set_fields(WORLD, "tickets", "t-a", {"links": ["https://source.example/1"]})
+    lists.set_fields(WORLD, "tickets", "t-c", {"pad": "y" * 3960})
+    lists.claim(WORLD, "tickets", "run_1", order="rank", take=2)  # t-b, t-c
+    lists.claim(WORLD, "tickets", "run_2", order="rank")  # t-a
+    lists.published(WORLD, "run_2", {"youtube": "https://youtu.be/a"}, public=False)
+    moved = lists.published(WORLD, "run_1", {"youtube": "https://youtu.be/b"}, public=True)
+    assert [(e.key, e.status) for e in moved] == [("t-b", "closed"), ("t-c", "closed")]
+    a = lists.get(WORLD, "tickets", "t-a")
+    assert (a.status, a.fields["posted"]) == (
+        "closed", {"links": {"youtube": "https://youtu.be/a"}, "public": {"youtube": False}},
+    )  # fmt: skip
+    assert a.fields["links"] == ["https://source.example/1"]  # the topic's sources stay
+    assert "posted" not in lists.get(WORLD, "tickets", "t-c").fields
+
+
+def test_a_published_entry_is_not_moved_on_by_its_queries_on_finish(
+    runner: Runner, desk: Desk, lists: WorldLists
+) -> None:
+    """Issue 656: a run whose publish went through leaves its Entry published, whatever the
+    fan-out's on_finish says, at the child's end as at the parent's settling of the Item."""
+    lists.declare(
+        WORLD, "tickets", STATUSES, done=["closed"], review=["review"], working=["working"],
+        published="closed",
+    )  # fmt: skip
+    library(runner, DRAFT, CHECK)
+    desk.before["draft"] = lambda run: lists.published(WORLD, run.id, {"forum": "https://f/1"})
+    parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan(on_finish="review")])
+    at(runner, parent.id, "done")
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.claimed_by) == ("closed", None)
+
+
+def test_an_items_gate_opened_under_older_rules_is_settled_again_at_launch(
+    runner: Runner, desk: Desk, lists: WorldLists, notifier: FakeNotifier,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """Issue 656: run_01M89CNH... waited at "make the video" for an Item whose Entry went back
+    to its List, a gate opened before that rule. After a deploy the stage goes on as continue
+    would, and nothing runs again."""
+    library(runner, LOOK, DRAFT, CHECK)
+    desk.failing["t-b", "check"] = 9
+    with monkeypatch.context() as m:
+        m.setattr(runs_runner, "returned", lambda _item, _view: False)  # the rules before 652
+        parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
+        at(runner, parent.id, "waiting_gate")
+        runner.shutdown()
+    calls = len(desk.calls)
+    assert lists.get(WORLD, "tickets", "t-b").status == "parked"
+
+    runner.launch()
+    done = at(runner, parent.id, "done")
+    assert [i.status for i in done.stages[0].items] == ["failed"]
+    assert desk.calls[calls:] == []
+    closed = [e.payload["resolution"] for e in notifier.events if e.type == "gate.closed"]
+    assert closed == [{"outcome": "settled", "by": "Kriflow"}]
+
+
+def test_an_items_gate_with_an_item_that_needs_a_person_stays_open_at_launch(
+    runner: Runner, desk: Desk, lists: WorldLists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 656: Bowl Cut Science's run_01M7M18F... waits at "make shorts" for a decision a
+    person must make. Launch settles the gate again and leaves it open."""
+    library(runner, LOOK, DRAFT, CHECK)
+    desk.failing["t-b", "check"] = 9
+    with monkeypatch.context() as m:
+        m.setattr(runs_runner, "returned", lambda _item, _view: False)
+        parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan(take=2, approve=True)])
+        at(runner, parent.id, "waiting_gate")
+        runner.shutdown()
+    calls = len(desk.calls)
+
+    runner.launch()
+    time.sleep(1)  # ponytail: nothing to observe when the gate stays; time for the workflow
+    run = fetch(runner, parent.id)
+    assert (run.status, run.stages[0].status) == ("waiting_gate", "waiting")
+    assert [(i.key, i.status, i.approved) for i in run.stages[0].items] == [
+        ("t-b", "failed", False), ("t-c", "done", False),
+    ]  # fmt: skip
+    assert desk.calls[calls:] == []
+
+
+def test_an_orphan_fork_of_a_failed_item_joins_its_family_and_publishes_its_entry(
+    runner: Runner, desk: Desk, lists: WorldLists, storage: SqliteStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """Issue 656: run_01M8QXEZ... is a plain Fork, made before issue 523, of the failed child
+    of the notification-system Item. Migration 0075 makes it the Item's child holding the
+    Entry; launch has the parent wait for it; its publish reaches the Entry."""
+    lists.declare(
+        WORLD, "tickets", STATUSES, done=["closed"], review=["review"], working=["working"],
+        published="closed", max_failures=9,
+    )  # fmt: skip
+    library(runner, LOOK, CHECK, ASK, DRAFT)
+    desk.failing["t-b", "check"] = 1
+    desk.before["draft"] = lambda run: lists.published(WORLD, run.id, {"forum": "https://f/1"})
+    with monkeypatch.context() as m:
+        m.setattr(runs_runner, "returned", lambda _item, _view: False)
+        m.setattr(runs_runner, "_retries", lambda *_args: False)  # the rules before 649
+        parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
+        at(runner, parent.id, "waiting_gate")
+        (failed,) = kids(runner, parent.id)
+        orphan = runner._new_fork(failed)  # pyright: ignore[reportPrivateUsage]
+        orphan = storage.fork(orphan, failed, 1, defs(failed))  # no parent, as before 523
+        runner._enqueue(orphan)  # pyright: ignore[reportPrivateUsage]
+        at(runner, orphan.id, "waiting_gate")
+        runner.shutdown()
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.claimed_by) == ("open", None)  # a pickup could make it again
+
+    with closing(connect(storage.path)) as conn:
+        conn.executescript((MIGRATIONS / "0075_adopt_orphan_forks.sql").read_text())
+    runner.launch()
+    adopted = fetch(runner, orphan.id)
+    assert adopted.parent_run_id == parent.id
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.real_status, entry.claimed_by) == ("working", "open", orphan.id)
+    assert "joins its family" in notes(lists, "t-b")[-1]
+    wait_for(lambda: fetch(runner, parent.id).status == "running")
+    (item,) = fetch(runner, parent.id).stages[0].items
+    assert (item.status, item.child and item.child.id) == ("running", orphan.id)
+
+    runner.decide(orphan.id)
+    at(runner, parent.id, "done")
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.claimed_by) == ("closed", None)
+    assert entry.fields["posted"]["links"] == {"forum": "https://f/1"}
+    (item,) = fetch(runner, parent.id).stages[0].items
+    assert (item.status, item.child and item.child.id) == ("done", orphan.id)
+    assert desk.count("t-b") == {"look": 1, "check": 2, "draft": 1}
+
+
+def test_migration_publishes_entries_whose_last_run_posted(tmp_path: Path) -> None:
+    """Issue 656's corrective migration: an Entry whose last holding run ended with a publish
+    call that went through moves to its list's published status, with the links and whether
+    the post is public, and an event that says why. Others stay; a second pass changes none."""
+    old = tmp_path / "old"
+    old.mkdir()
+    for f in MIGRATIONS.glob("*.sql"):
+        if int(f.name[:4]) < 74:
+            shutil.copy(f, old / f.name)
+    db = tmp_path / "swarmify.db"
+    now = "2026-11-29T00:00:00+00:00"
+    with closing(connect(db)) as conn:
+        migrate(conn, KERNEL_MIGRATIONS, old)
+        conn.execute(  # as the connectors context keeps it
+            "CREATE TABLE connector_calls (idempotency_key TEXT PRIMARY KEY, world_id TEXT,"
+            " run_id TEXT, connector TEXT, tool TEXT, status TEXT, response TEXT)"
+        )
+        for name, published in (("topics", "published"), ("notes", None)):
+            conn.execute(
+                "INSERT INTO world_lists (world_id, name, statuses, done, published, working,"
+                ' created_at, updated_at) VALUES (?, ?, \'["approved", "making",'
+                ' "published"]\', \'["published"]\', ?, \'["making"]\', ?, ?)',
+                (WORLD, name, published, now, now),
+            )
+        for run_id, status in (("run_up", "done"), ("run_shy", "done"), ("run_none", "done"),
+                               ("run_live", "running"), ("run_note", "done")):  # fmt: skip
+            conn.execute(
+                "INSERT INTO runs (id, world_id, workflow_id, workflow_version, name, status,"
+                " created_at, updated_at) VALUES (?, ?, 'wf', 1, ?, ?, ?, ?)",
+                (run_id, WORLD, run_id, status, now, now),
+            )
+        entries = (
+            ("topics", "uploaded", '["run_old", "run_up"]', '{"links": ["https://src/1"]}'),
+            ("topics", "private", '["run_shy"]', "{}"),
+            ("topics", "unposted", '["run_none"]', "{}"),
+            ("topics", "running", '["run_live"]', "{}"),
+            ("notes", "nolist", '["run_note"]', "{}"),
+        )
+        for name, key, runs, fields in entries:
+            conn.execute(
+                "INSERT INTO list_entries (world_id, list, key, title, status, runs, fields,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, 'approved', ?, ?, ?, ?)",
+                (WORLD, name, key, key, runs, fields, now, now),
+            )
+        calls = (
+            ("stage_up", "run_up", '{"links": {"youtube": "https://youtu.be/u"}, "public": true}'),
+            ("stage_shy", "run_shy", '{"url": "https://youtu.be/s", "public": false}'),
+            ("stage_none", "run_none", '{"url": "https://youtu.be/n"}'),  # no publish artifact
+            ("stage_live", "run_live", '{"url": "https://youtu.be/l"}'),
+            ("stage_note", "run_note", '{"url": "https://youtu.be/o"}'),
+        )
+        for key, run_id, response in calls:
+            conn.execute(
+                "INSERT INTO connector_calls VALUES (?, ?, ?, 'youtube', 'publish', 'done', ?)",
+                (key, WORLD, run_id, response),
+            )
+            if key != "stage_none":
+                conn.execute(
+                    "INSERT INTO events (id, world_id, run_id, ts, type, payload) VALUES"
+                    " (?, ?, ?, ?, 'artifact.created', ?)",
+                    (f"evt_{key}", WORLD, run_id, now,
+                     f'{{"type": "publish", "stage_id": "{key}"}}'),
+                )  # fmt: skip
+        conn.commit()
+        migrate(conn, KERNEL_MIGRATIONS, MIGRATIONS)
+        script = (MIGRATIONS / "0074_published_entries.sql").read_text()
+        conn.executescript(script)  # a second pass finds nothing to move
+    lists = WorldLists(db)
+    shown = {(e.list, e.key): (e.status, e.fields.get("posted"))
+             for n in ("topics", "notes") for e in lists.read(WORLD, n)}  # fmt: skip
+    assert shown == {
+        ("topics", "uploaded"): (
+            "published", {"links": {"youtube": "https://youtu.be/u"}, "public": {"youtube": True}},
+        ),
+        ("topics", "private"): (
+            "published", {"links": {"youtube": "https://youtu.be/s"}, "public": {"youtube": False}},
+        ),
+        ("topics", "unposted"): ("approved", None),
+        ("topics", "running"): ("approved", None),
+        ("notes", "nolist"): ("approved", None),
+    }  # fmt: skip
+    assert lists.get(WORLD, "topics", "uploaded").fields["links"] == ["https://src/1"]
+    history = [e.payload for e in lists.history(WORLD, "topics", "private")]
+    moves = [p for p in history if p.get("to") == "published"]
+    assert len(moves) == 1
+    assert (moves[0]["from"], moves[0]["by"]) == ("approved", "kriflow")
+    assert "run run_shy posted it" in moves[0]["note"]

@@ -376,8 +376,9 @@ has the same calls (`declare_list`, `list_lists`, `read_list`, `get_entry`, `add
 (`/worlds/<w>/lists`, phone first) shows a list as status chips over cards: tick several and
 move them to any status with one optional reason, or open an Entry's sheet to edit its score
 and fields, move it, and open its file, the runs that held it and its history.
-A list may also name its `published` status: when a run holding an Entry posts publicly, the
-Entry moves there with the post's links in its `links` field. A gate's `entry`
+A list may also name its `published` status: when a run holding an Entry posts, a private
+upload too, the Entry moves there and stays, with the post's links and whether each is public
+in its `posted` field (#656). A gate's `entry`
 (`{approve, send_back, reject}`) moves the run's Entries when a person answers on the web or
 through a Remote Approval (reject: the run aborted at the gate), never when an agent answers
 through MCP. One gate answer lets every publish stage right after it run (ADR 0007).

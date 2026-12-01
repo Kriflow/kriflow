@@ -38,6 +38,9 @@ ORDERS = ("score", "time")
 FAILURES, FAILURE, UNFINISHED = "failures", "failure", "unfinished"
 """The fields a run that ended without finishing leaves on an Entry it worked (issue 652): how
 many such runs failed it, the last one's reason, and which fields an unfinished run wrote."""
+POSTED = "posted"
+"""Where a run's posts went (issue 656): `links` (platform to URL) and `public` (platform to
+whether the post went out for everyone, None when its connector does not say)."""
 PARKED = "parked"
 """The status a list parks a failing Entry in when it declares one and names no other."""
 SHOWN = "coalesce(working, status)"
@@ -615,19 +618,30 @@ class WorldLists:
                 world_id, entry.list, [entry.key], status, note=note, by=by, run_id=run_id
             )
 
-    def published(self, world_id: str, run_id: str, links: dict[str, str]) -> list[Entry]:
+    def published(
+        self, world_id: str, run_id: str, links: dict[str, str], public: bool | None = None
+    ) -> list[Entry]:
         """The run posted: each Entry it holds whose list declares a published status moves
-        there, with the post's `links` (platform to URL) added to its `links` field."""
+        there, a private upload too (issue 656), and the post's `links` (platform to URL) and
+        whether it went out `public` merge into its `posted` field. An Entry whose fields
+        cannot take them still moves: what went out is recorded, never undone."""
         out = []
         for entry in self.held(world_id, run_id):
             declared = self.get_list(world_id, entry.list)
             if declared.published is None:
                 continue
-            had = entry.fields.get("links")
-            merged = {**(had if isinstance(had, dict) else {}), **links}
-            self.set_fields(
-                world_id, entry.list, entry.key, {"links": merged}, by="run", run_id=run_id
-            )
+            had = entry.fields.get(POSTED)
+            had = had if isinstance(had, dict) else {}
+            posted = {
+                key: {**(had[key] if isinstance(had.get(key), dict) else {}), **new}
+                for key, new in (("links", links), ("public", dict.fromkeys(links, public)))
+            }
+            try:
+                self.set_fields(
+                    world_id, entry.list, entry.key, {POSTED: posted}, by="run", run_id=run_id
+                )
+            except ValueError:
+                pass  # its fields are at their cap: the move below still stands
             out += self.set_status(
                 world_id, entry.list, [entry.key], declared.published, by="run", run_id=run_id
             )
@@ -647,7 +661,8 @@ class WorldLists:
         """Move every Entry of `keys` to `status` at once, or none when one is unknown. An Entry
         already there is left as it is, with no event. A working status is shown only for the
         run holding the Entry, never stored; any other status is stored and shows at once.
-        Moved by a person (no `run_id`), an Entry's failure count starts again (issue 652)."""
+        Moved by a person (no `run_id`), an Entry's failure count starts again (issue 652). A
+        run never moves an Entry out of its list's published status (issue 656)."""
         if not keys:
             raise ValueError("name at least one Entry")
         now, out = _now(), []
@@ -662,6 +677,9 @@ class WorldLists:
                         raise KeyError(f"no Entry {key!r} in {name}")
                     if run_id is None or entry.claimed_by != run_id:
                         self._kept(declared, status)
+                    if run_id is not None and entry.status == declared.published:
+                        out.append(entry)  # what went out is recorded, never undone (656)
+                        continue
                     payload: dict[str, Any] = {}
                     if entry.status != status:
                         working = status in declared.working  # else stored, shown at once
@@ -988,7 +1006,8 @@ def _finish(conn: sqlite3.Connection, run_id: str) -> None:
     query = json.loads(row[3]).get("from_list") or {}
     status, name = query.get("on_finish"), str(query.get("list") or "")
     declared = conn.execute(
-        "SELECT statuses FROM world_lists WHERE world_id = ? AND name = ?", (world_id, name)
+        "SELECT statuses, published FROM world_lists WHERE world_id = ? AND name = ?",
+        (world_id, name),
     ).fetchone()
     entry = conn.execute(
         f"SELECT {SHOWN}, claimed_by FROM list_entries WHERE world_id = ? AND list = ? AND key = ?",
@@ -996,8 +1015,8 @@ def _finish(conn: sqlite3.Connection, run_id: str) -> None:
     ).fetchone()
     if not status or declared is None or status not in json.loads(declared[0]):
         return  # an undeclared on_finish fails the Item when the parent settles it
-    if entry is None or entry[1] != run_id or entry[0] == status:
-        return
+    if entry is None or entry[1] != run_id or entry[0] in (status, declared[1]):
+        return  # a published Entry stays published (issue 656)
     conn.execute(
         "UPDATE list_entries SET status = ?, working = NULL, updated_at = ? WHERE world_id = ?"
         " AND list = ? AND key = ?",
