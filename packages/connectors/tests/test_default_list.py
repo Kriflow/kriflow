@@ -149,7 +149,7 @@ def test_the_shipped_list_pins_each_default_package_at_its_release_tag() -> None
         "hyperframes_render": "hyperframes_render-v1.0.3",
         "meta": "meta-v1.3.1",
         "remotion_build": "remotion_build-v1.1.1",
-        "remotion_render": "remotion_render-v1.2.1",
+        "remotion_render": "remotion_render-v1.2.2",
         "slack": "slack-v1.1.3",
         "speech": "speech-v1.3.2",
         "upload_post": "upload_post-v1.0.2",
