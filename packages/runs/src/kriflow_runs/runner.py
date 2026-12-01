@@ -23,10 +23,11 @@ import json
 import logging
 import re
 import shutil
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ from kriflow_kernel import Event, new_id
 from kriflow_runs import budget
 from kriflow_runs.control import (
     APP_NAME,
+    APP_VERSION,
     CONTROL_TOPIC,
     SCHEDULED_WORKFLOW,
     WAKE,
@@ -48,6 +50,7 @@ from kriflow_runs.control import (
     RunControl,
     Spend,
     ended_event,
+    gate_closed,
     no_previews,
     no_spend,
     queue_name,
@@ -84,7 +87,6 @@ from kriflow_runs.machine import (
 )
 from kriflow_runs.model import (
     POSTED,
-    RERUNS,
     Item,
     ItemView,
     Pinned,
@@ -103,9 +105,6 @@ CapFor = Callable[[str], int]
 MAX_DEPTH = 2
 """A child may start a child, no deeper (ADR 0013). Saving refuses deeper nesting already; this
 guards a run against workflows edited after it pinned its version."""
-# ponytail: pinned so a code change does not orphan runs in flight (DBOS only recovers
-# workflows of the current application version). Bump it when the workflow's step order changes.
-APP_VERSION = "6"
 DRAIN_SECONDS = 1200.0
 """How long a drain waits for the stages at work before the api stops anyway (20 min: an
 Instagram Reel's processing alone can take 10)."""
@@ -249,7 +248,9 @@ class Runner(RunControl):
         """The cap each world's queue was last registered with."""
 
     def launch(self) -> None:
-        """Start DBOS. Recovers runs interrupted by a crash and re-enqueues queued ones."""
+        """Start DBOS. Recovers runs interrupted by a crash or a deploy, whatever application
+        version they started under, re-enqueues queued ones and ends as stuck any live run no
+        workflow will read (ADR 0034)."""
         global _runner
         _runner = self
         _stopping.clear()
@@ -264,6 +265,7 @@ class Runner(RunControl):
             "enable_patching": True,  # runs that ran before stage slots replay without them
         }
         DBOS(config=config)
+        _adopt_versions(self.system_db)  # before launch, whose recovery then finds them
         DBOS.launch()
         self._caps.clear()
         if self.worlds is not None:
@@ -274,6 +276,22 @@ class Runner(RunControl):
             CHILD_QUEUE, polling_interval_sec=self.poll_seconds, on_conflict="always_update"
         )
         self.adopt()
+        self.reconcile()
+
+    def reconcile(self) -> None:
+        """End as failed, stuck, every live run that no workflow will ever read (its workflow is
+        gone or ended while the run reads live), so it never waits silently: its stage says
+        why and that a fork goes on. Call after `adopt`, which gives queued runs a workflow."""
+        for run_id in self.storage.active_run_ids():
+            why = self.stranded(run_id)  # before the run is read, as `abort` asks it
+            run = self.storage.get_run(run_id)
+            if why is None or run is None or run.status in TERMINAL or run.status == "queued":
+                continue
+            log.warning("run %s is stuck and ends failed: %s", run_id, why)
+            stages = tuple("failed" if s.status in ("running", "waiting") else s.status
+                           for s in run.stages)  # fmt: skip
+            error = f"Stuck: no workflow will read this run's messages ({why}). Fork it to go on."
+            self._end_here(run, replace(state_of(run), status="failed", stages=stages), error)
 
     def drain(self, seconds: float = DRAIN_SECONDS) -> Drain:
         """Start no more stages and let those at work finish, for up to `seconds`. A drain
@@ -435,6 +453,33 @@ class Runner(RunControl):
             self.set_cap(run.world_id)
         with SetWorkflowID(run.id):
             DBOS.enqueue_workflow(queue_name(run.world_id), execute_run, run.id)
+
+
+def _adopt_versions(system_db: Path) -> None:
+    """Move every workflow of this app left pending or enqueued under another application
+    version to APP_VERSION, so DBOS recovers and dequeues it: DBOS does both only for its own
+    version and has no call to adopt one (ADR 0034). Replaying it on this code is safe because
+    a change to the steps goes through `DBOS.patch`. Run before DBOS.launch, in the one process
+    that hosts workflows."""
+    # ponytail: writes DBOS's workflow_status table directly; test_deploys.py breaks first if
+    # a DBOS upgrade moves it. Use a DBOS call instead once one exists.
+    with closing(sqlite3.connect(system_db, timeout=30)) as conn, conn:
+        try:
+            adopted = conn.execute(
+                "UPDATE workflow_status SET application_version = ?"
+                " WHERE status IN ('PENDING', 'ENQUEUED') AND application_version != ?"
+                " AND coalesce(application_name, ?) = ? RETURNING workflow_uuid",
+                (APP_VERSION, APP_VERSION, APP_NAME, APP_NAME),
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc):  # DBOS never launched here: nothing to adopt
+                raise
+            return
+    if adopted:
+        log.warning(
+            "adopted %d workflows left under another application version: %s",
+            len(adopted), ", ".join(sorted(w for (w,) in adopted)),
+        )  # fmt: skip
 
 
 def _current() -> Runner:
@@ -1257,68 +1302,6 @@ def _save(run_id: str, state: RunState, error: str | None, gate_opened: bool) ->
         return
     runner.storage.record(event)
     runner.notify(event)
-
-
-OUTCOMES = {
-    "approve": "approved",
-    "approve_items": "approved",
-    "pick": "picked",
-    "confirm": "confirmed",
-    "skill": "answered",
-}
-
-
-def gate_closed(before: Run, after: Run) -> Event | None:
-    """`gate.closed` when the gate `before` waited at is no longer waiting in `after`: answered
-    (by whom, when it was answered from outside the web UI), sent back, given money or aborted.
-    A Notification only, for a Remote Approval to update the message it posted; never recorded."""
-    index = next((s.index for s in before.stages if s.status == "waiting"), None)
-    if index is None:
-        return None
-    same = (after.stages[index].status, after.send_backs, after.over_budget)
-    if same == ("waiting", before.send_backs, before.over_budget):
-        return None
-    decision = next((d for d in reversed(after.decisions) if d.stage_index == index), None)
-    rerun = next((c for c in reversed(after.changes) if c.kind in RERUNS), None)
-    resolution: dict[str, Any] = {"outcome": "aborted"}
-    again = after.stages[index].status == "running" and after.send_backs == before.send_backs
-    if after.status != "aborted" and before.over_budget:
-        resolution = {"outcome": "budget_added"}
-    elif after.status != "aborted" and again and before.stages[index].config.get("approve"):
-        # Items of a fan-out stage with `approve` were sent back (review_items): no decision.
-        resolution = {"outcome": "sent_back", "send_back_to": before.stages[index].name}
-    elif after.status != "aborted" and rerun and (not decision or rerun.at > decision.decided_at):
-        resolution = {
-            "outcome": "rerun",
-            "send_back_to": rerun.stage_name,
-            "note": rerun.payload["note"],
-            "by": rerun.by,
-        }
-    elif after.status != "aborted" and decision is not None:
-        resolution = {
-            "outcome": "sent_back"
-            if decision.send_back_to
-            else OUTCOMES.get(decision.kind, "answered"),
-            "choice": decision.choice,
-            "send_back_to": decision.send_back_to,
-            "note": decision.note,
-            "by": decision.by,
-        }
-        if len(decision.artifacts) > 1:
-            resolution["picked"] = [decision.titles.get(a, a) for a in decision.artifacts]
-    return Event.new(
-        "gate.closed",
-        world_id=after.world_id,
-        run_id=after.id,
-        payload={
-            "run_id": after.id,
-            "name": after.name,
-            "stage_index": index,
-            "visit": before.send_backs,
-            "stage": before.stages[index].name,
-            "resolution": resolution,
-        },
-    )
 
 
 @DBOS.step(name="swarmify.execute")

@@ -173,8 +173,8 @@ class Storage(Protocol):
 
     def queued_run_ids(self) -> list[str]: ...
 
-    def active_run_ids(self, world_id: str) -> list[str]:
-        """Runs of the world that have not ended."""
+    def active_run_ids(self, world_id: str | None = None) -> list[str]:
+        """Runs of the world, or with None of every world, that have not ended."""
         ...
 
     def delete_world(self, world_id: str) -> None: ...

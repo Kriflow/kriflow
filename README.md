@@ -315,7 +315,9 @@ decision is a send-back is left out until it decides again.
 Mid swarm or retro stage, pause and abort stop every agent at its next step, like a spent Budget:
 a paused stage goes back to pending and runs again on resume, its agents resuming their sessions;
 an aborted one fails. A connector stage, or a stage waiting on a child run, is not stopped midway:
-the pause lands when it finishes. Abort cascades to child runs. The MCP server
+the pause lands when it finishes. Abort cascades to child runs. A run whose workflow is not
+there to read the abort (a queued run, or one whose workflow is gone, ended or of another
+application version) is ended aborted at once by whoever aborts it. The MCP server
 exposes `list_gates`, `decide_gate`, `pause_run`, `resume_run`, `abort_run` and `get_run`; it acts
 on the API process's runs through DBOS's system database, so it needs the API running. It also
 has `start_run` (the start body's fields), `fork_run` (`run_id`, `stage`) and `list_artifacts`
@@ -1876,6 +1878,11 @@ Agent SDK bundles, linked to `/usr/local/bin/claude` for graphify.
   kriflow-drain status`), reads, starts or cancels a drain by hand. The deploy command itself
   calls the old name, `swarmify-drain`, with the token as `SWARMIFY_API_TOKEN`, which every
   build has, the one it replaces too.
+- A deploy never strands a run (ADR 0034). The DBOS application version never changes (a change
+  to a run workflow's steps goes through `DBOS.patch`), and at launch the api adopts every run
+  workflow left pending under another version, so it reads the gate answers and aborts sent
+  meanwhile. A live run with no workflow that will ever read it ends failed, its stage saying
+  `Stuck: ...` and that a fork goes on, with `run.ended` notified.
 - Sign-in is enforced in one place, the api (`auth.py`). `web` passes `/api` and `/mcp`
   straight through and serves the skin's static files to anyone, so the sign-in page loads; no
   data comes back without a session or, on `/mcp`, an API token. While the api is down the

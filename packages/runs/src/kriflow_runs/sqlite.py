@@ -661,10 +661,11 @@ class SqliteStorage:
             rows = conn.execute("SELECT id FROM runs WHERE status = 'queued' ORDER BY created_at")
             return [r[0] for r in rows]
 
-    def active_run_ids(self, world_id: str) -> list[str]:
+    def active_run_ids(self, world_id: str | None = None) -> list[str]:
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT id FROM runs WHERE world_id = ? AND status NOT IN (?, ?, ?)",
+                "SELECT id FROM runs WHERE coalesce(?, world_id) = world_id"
+                " AND status NOT IN (?, ?, ?) ORDER BY created_at",
                 (world_id, *ENDED),
             )
             return [r[0] for r in rows]

@@ -3,8 +3,9 @@ propose and apply Run Changes (ADR 0027).
 
 Any process may act. Messages reach the run's DBOS workflow, the single writer of run state,
 through a DBOSClient on the shared system database, so the MCP server works without launching
-DBOS. A queued run has no workflow thread yet, so abort cancels its enqueued workflow and
-writes the terminal state here. The decision artifact is written here too, before the message
+DBOS. A queued run has no workflow thread yet, and a stranded one has no workflow that will
+ever read its messages (ADR 0034), so abort cancels its workflow and writes the terminal state
+here. The decision artifact is written here too, before the message
 is sent, so the record exists even if the run has moved on by the time the message lands.
 """
 
@@ -91,6 +92,11 @@ def no_spend(_run_ids: list[str]) -> float:
 
 
 APP_NAME = "swarmify"
+APP_VERSION = "6"
+"""The DBOS application version of every run workflow. Never changes (ADR 0034): DBOS recovers and
+dequeues only the workflows of the running version, so a new one would strand runs in flight. A
+change to a workflow's steps goes through `DBOS.patch` instead, and `Runner.launch` adopts any
+workflow still left under another version."""
 """The DBOS application: the API process launches it; the client acts on its behalf."""
 SCHEDULE_PREFIX = "wf-"
 SCHEDULED_WORKFLOW = "swarmify.scheduled"
@@ -1079,6 +1085,8 @@ class RunControl:
 
         The run hears its abort before its child's end, so it ends aborted rather than failed.
         """
+        # Asked before the run is read: a workflow that ended meanwhile saved its end first.
+        why = self.stranded(run_id)
         try:
             run = self._run(run_id)
         except Illegal:
@@ -1091,23 +1099,50 @@ class RunControl:
                 self._move_entries(run, self.storage.stage_def(run_id, at)[1], "reject", None, "")
             except (KeyError, ValueError) as exc:  # the abort goes on: it stops spending
                 log.warning("run %s aborted, its Entries stay where they are: %s", run_id, exc)
-        if run.status == "queued":
-            self.client.cancel_workflow(run_id)
-            ended = self.storage.save_state(run_id, state)
-            if ended is None:
-                raise KeyError(f"run not found: {run_id}")
-            event = ended_event(ended)
-            self.storage.record(event)
-            self.notify(event)
-            if ended.parent_run_id is not None:  # no workflow ran to tell the parent
-                message = {"action": "child", "child": run_id, "status": "aborted"}
-                self._send(ended.parent_run_id, message)
-            run = ended
+        # A queued run has no workflow thread yet; a stranded one has none that will ever read
+        # the abort (ADR 0034). Either way it ends here, as its workflow would have ended it.
+        if run.status != "queued" and why is not None:
+            log.warning("run %s ends aborted here: %s", run_id, why)
+        if run.status == "queued" or why is not None:
+            run = self._end_here(run, state)
         else:
             self._send(run_id, {"action": "abort"})
             self.storage.set_stop(run_id, "abort")
         self._abort_children(run_id)
         return run
+
+    def stranded(self, run_id: str) -> str | None:
+        """Why no workflow will ever read the run's control messages, or None when one will:
+        its DBOS workflow is pending or enqueued under this code's application version, so the
+        api executes it now or once it launches (ADR 0034)."""
+        found = self.client.list_workflows(
+            workflow_ids=[run_id], load_input=False, load_output=False
+        )
+        if not found:
+            return "it has no workflow"
+        flow = found[0]
+        if flow.status not in ("PENDING", "ENQUEUED"):
+            return f"its workflow ended {flow.status}"
+        if flow.app_version not in (None, APP_VERSION):
+            return f"its workflow is of application version {flow.app_version}, not {APP_VERSION}"
+        return None
+
+    def _end_here(self, before: Run, state: RunState, error: str | None = None) -> Run:
+        """End a run no workflow will end: cancel its workflow, so no launch brings it back,
+        then save, record and notify the end as the workflow would, and tell its parent."""
+        self.client.cancel_workflow(before.id)
+        ended = self.storage.save_state(before.id, state, error)
+        if ended is None:
+            raise KeyError(f"run not found: {before.id}")
+        if closed := gate_closed(before, ended):
+            self.notify(closed)  # a Remote Approval's message stops asking
+        event = ended_event(ended)
+        self.storage.record(event)
+        self.notify(event)
+        if ended.parent_run_id is not None:  # no workflow is there to tell the parent
+            message = {"action": "child", "child": ended.id, "status": ended.status}
+            self._send(ended.parent_run_id, message)
+        return ended
 
     def _move_entries(
         self, run: Run, gate: StageDef, answer: str, by: str | None, note: str, check: bool = False
@@ -1616,3 +1651,65 @@ def decision_markdown(run: Run, decision: Decision) -> str:
             for r in decision.rejected
         ]
     return "---\n" + "\n".join(lines) + "\n---\n\n" + "\n".join(body) + "\n"
+
+
+OUTCOMES = {
+    "approve": "approved",
+    "approve_items": "approved",
+    "pick": "picked",
+    "confirm": "confirmed",
+    "skill": "answered",
+}
+
+
+def gate_closed(before: Run, after: Run) -> Event | None:
+    """`gate.closed` when the gate `before` waited at is no longer waiting in `after`: answered
+    (by whom, when it was answered from outside the web UI), sent back, given money or aborted.
+    A Notification only, for a Remote Approval to update the message it posted; never recorded."""
+    index = next((s.index for s in before.stages if s.status == "waiting"), None)
+    if index is None:
+        return None
+    same = (after.stages[index].status, after.send_backs, after.over_budget)
+    if same == ("waiting", before.send_backs, before.over_budget):
+        return None
+    decision = next((d for d in reversed(after.decisions) if d.stage_index == index), None)
+    rerun = next((c for c in reversed(after.changes) if c.kind in RERUNS), None)
+    resolution: dict[str, Any] = {"outcome": "aborted"}
+    again = after.stages[index].status == "running" and after.send_backs == before.send_backs
+    if after.status != "aborted" and before.over_budget:
+        resolution = {"outcome": "budget_added"}
+    elif after.status != "aborted" and again and before.stages[index].config.get("approve"):
+        # Items of a fan-out stage with `approve` were sent back (review_items): no decision.
+        resolution = {"outcome": "sent_back", "send_back_to": before.stages[index].name}
+    elif after.status != "aborted" and rerun and (not decision or rerun.at > decision.decided_at):
+        resolution = {
+            "outcome": "rerun",
+            "send_back_to": rerun.stage_name,
+            "note": rerun.payload["note"],
+            "by": rerun.by,
+        }
+    elif after.status != "aborted" and decision is not None:
+        resolution = {
+            "outcome": "sent_back"
+            if decision.send_back_to
+            else OUTCOMES.get(decision.kind, "answered"),
+            "choice": decision.choice,
+            "send_back_to": decision.send_back_to,
+            "note": decision.note,
+            "by": decision.by,
+        }
+        if len(decision.artifacts) > 1:
+            resolution["picked"] = [decision.titles.get(a, a) for a in decision.artifacts]
+    return Event.new(
+        "gate.closed",
+        world_id=after.world_id,
+        run_id=after.id,
+        payload={
+            "run_id": after.id,
+            "name": after.name,
+            "stage_index": index,
+            "visit": before.send_backs,
+            "stage": before.stages[index].name,
+            "resolution": resolution,
+        },
+    )
