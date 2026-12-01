@@ -653,6 +653,29 @@ def test_a_second_fixable_refusal_fails_the_stage_saying_why(
     assert len(script.sessions) == 2 and len(_finishes(transport)) == 2
 
 
+def test_a_fixable_refusal_of_a_build_from_an_earlier_stage_fails_it_with_no_session(
+    tmp_path: Path, transport: Rendering, opened: list[TestClient]
+) -> None:
+    """ADR 0035: a stage rendering an earlier stage's build (`from`) has no builder of its own to
+    send a fixable refusal back to, so it fails saying the render refused the build."""
+    after = (
+        "  - gate: approve\n    ask: Go?\n"
+        "  - connector: render\n    calls: sketch\n    output: video.mp4\n"
+        "    params: {from: video}\n"
+    )
+    transport.outputs["finish"] = [{"ok": True}, ConnectorError(STALE)]
+    script = Script([Say("v1")], [Say("never")])
+    client, run = build_run(
+        tmp_path, SdkRuntime(transport=script.transport), "{}", opened, transport, after=after
+    )
+    assert client.post(f"/api/runs/{run['id']}/decision", json={}).status_code == 200
+    run = until(client, run["id"], lambda r: r["status"] in ("done", "failed"))
+    assert run["status"] == "failed", run
+    error = run["stages"][3]["error"]
+    assert "sketch refused the build: final.txt is stale: export again" in error, error
+    assert len(script.sessions) == 1 and len(_finishes(transport)) == 2
+
+
 def test_a_plain_refusal_after_the_fix_fails_the_stage_saying_it_was_sent_back(
     tmp_path: Path, transport: Rendering, opened: list[TestClient]
 ) -> None:

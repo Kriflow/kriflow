@@ -483,6 +483,7 @@ class WorldLists:
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                self._parks(conn, self._declared(conn, world_id, name))
                 found = self._query(conn, world_id, name, status, where, order, take, run_id)
             except (KeyError, ValueError):
                 conn.execute("ROLLBACK")
@@ -493,6 +494,29 @@ class WorldLists:
             out = [self._row(conn, world_id, name, e.key) for e in found]
             conn.execute("COMMIT")
         return [e for e in out if e is not None]
+
+    @staticmethod
+    def _parks(conn: sqlite3.Connection, declared: WorldList) -> None:
+        """Give a list a fan-out claims from a `parked` status when it has none (ADR 0036), so
+        an Entry that reached `max_failures` moves there instead of sitting in its queue."""
+        if declared.parked is not None or PARKED in declared.statuses:
+            return  # ponytail: a list showing `parked` as a working status keeps it in its queue
+        statuses = [*declared.statuses, PARKED]
+        conn.execute(
+            "UPDATE world_lists SET statuses = ?, parked = ?, updated_at = ?"
+            " WHERE world_id = ? AND name = ?",
+            (json.dumps(statuses), PARKED, _now(), declared.world_id, declared.name),
+        )
+        payload = {
+            **dataclasses.asdict(declared),
+            "list": declared.name,
+            "statuses": statuses,
+            "parked": PARKED,
+            "by": "kriflow",
+        }
+        for k in ("world_id", "name", "created_at", "updated_at"):
+            payload.pop(k)
+        append(conn, Event.new("list.declared", world_id=declared.world_id, payload=payload))
 
     def hand(
         self,
@@ -684,8 +708,11 @@ class WorldLists:
         run_id: str | None = None,
     ) -> Entry:
         """Merge `fields` into the Entry's (a None value removes that field) and set `score`
-        when given."""
+        when given. A run's agents cannot write the fields a run's end keeps (issue 652): only
+        `release` and a person do, so no agent resets the failure bound."""
         score = _score(score)
+        if run_id is not None and (reserved := sorted({FAILURES, FAILURE, UNFINISHED} & {*fields})):
+            raise ValueError(f"{', '.join(reserved)}: written only when a run ends, or by a person")
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:

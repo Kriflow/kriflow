@@ -455,6 +455,29 @@ def test_a_rerun_after_a_fixable_refusal_is_a_call_of_its_own_visit(
     assert transport.calls[-1][2]["idempotency_key"] == "stage_1.1"
 
 
+@pytest.mark.parametrize(
+    ("error", "cause"),
+    [
+        ("the cause is not fixable: quota exceeded", None),
+        ("fixable: no final.mp4", "no final.mp4"),
+        # remotion_render 1.4.0's job wraps the refusal of a delivered export, log tail after
+        ("could not deliver /w/build/final.mp4: fixable: final.txt is gone\n", "final.txt is gone"),
+        ("render stopped\nfixable: final.txt is stale", "final.txt is stale"),
+    ],
+)
+def test_a_refusal_is_fixable_only_where_fixable_starts_it_or_a_part_of_it(
+    connectors: Connectors, transport: FakeTransport, error: str, cause: str | None
+) -> None:
+    """Issue 651: `fixable:` counts at the start of the error, of a line, or of what a wrapper
+    put after its own `...: `; never inside a sentence, so "not fixable:" is a plain refusal."""
+    connectors.add(fal(connectors), {"FAL_KEY": "k"})
+    transport.outputs["fal_video"] = [{"job_id": "j1", "poll": "status"}]
+    transport.outputs["status"] = [{"status": "failed", "error": error}]
+    with pytest.raises(ConnectorError) as refused:
+        connectors.run_stage(W, "run_1", "stage_1", STAGE, visit=1)
+    assert getattr(refused.value, "cause", None) == cause
+
+
 def test_a_plain_refusal_is_not_fixable(connectors: Connectors, transport: FakeTransport) -> None:
     connectors.add(fal(connectors), {"FAL_KEY": "k"})
     transport.outputs["fal_video"] = [ConnectorError("quota exceeded"), {"ok": 1}]

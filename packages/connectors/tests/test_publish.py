@@ -14,12 +14,14 @@ import pytest
 
 from kriflow_connectors import (
     Call,
+    Connector,
     ConnectorError,
     Connectors,
     FakeTransport,
     Fixable,
     Packages,
     Unsure,
+    _fixable,  # noqa: PLC2701
     publish,
 )
 
@@ -355,9 +357,12 @@ def test_a_preview_that_cannot_be_had_is_a_problem(
 def test_a_publish_refusal_is_never_fixable(
     connectors: Connectors, transport: FakeTransport
 ) -> None:
-    """Issue 651: no send-back for an outward call, whatever its error says."""
+    """Issue 651: no send-back for an outward call, whatever its error says: neither a publish
+    nor a notify, which runs in no stage and is checked at the rule itself."""
     poster(connectors)
     transport.outputs["publish"] = [ConnectorError("fixable: the caption is too long")]
     with pytest.raises(ConnectorError) as refused:
         connectors.run_stage(W, "run_1", "stage_1", stage())
     assert not isinstance(refused.value, Fixable)
+    notify = Connector("c_1", W, "slack", "notify")
+    assert _fixable(notify, "fixable: the caption is too long") is None

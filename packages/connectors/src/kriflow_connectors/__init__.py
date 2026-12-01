@@ -173,13 +173,17 @@ def _unsure(error: str | None) -> str | None:
     return found.group(1).strip().rstrip(".") if found else None
 
 
-_FIXABLE = re.compile(r"\bfixable:\s*(.*)", re.S)
+_FIXABLE = re.compile(r"(?:^|: )fixable:\s*(.*)", re.M | re.S)
+"""`fixable:` starting the error, a line of it, or what a wrapper put after its own `...: `
+(remotion_render's job says `could not deliver <file>: fixable: ...`); never mid-sentence, so
+`not fixable: ...` is a plain refusal."""
 
 
 def _fixable(connector: Connector, error: str | None) -> str | None:
     """The cause a stage connector's `fixable:` refusal names; else None, and always for a
-    publish connector, whose calls go outward and are never sent back (issue 651)."""
-    found = _FIXABLE.search(error or "") if connector.kind != "publish" else None
+    publish or notify connector, whose calls go outward and are never sent back (issue 651)."""
+    outward = connector.kind in ("publish", "notify")
+    found = None if outward else _FIXABLE.search(error or "")
     return found.group(1).strip().rstrip(".") if found else None
 
 

@@ -152,10 +152,10 @@ def test_a_failed_child_frees_its_entry_and_an_aborted_family_frees_every_one(
     done = at(runner, parent.id, "done")  # its Entry went back to the List: no gate (652)
     assert [(i.status, i.retries) for i in done.stages[0].items] == [("failed", 1)]
     entry = lists.get(WORLD, "tickets", "t-b")
-    assert (entry.status, entry.claimed_by, entry.fields["failures"]) == ("open", None, 2)
+    assert (entry.status, entry.claimed_by, entry.fields["failures"]) == ("parked", None, 2)
 
     by = {"field": "kind", "map": {"billing": "wf_slow", "login": "wf_slow"}}
-    again = fan(take=3, runs_by=by)  # t-b failed as often as the list allows: not claimed
+    again = fan(take=3, runs_by=by)  # t-b parked once it failed as often as the list allows
     aborted = runner.start(WORLD, "wf_p", 1, "Inbox", [again])
     wait_for(lambda: sum(c.status == "waiting_gate" for c in kids(runner, aborted.id)) == 2)
     assert {lists.get(WORLD, "tickets", k).claimed_by for k in ("t-a", "t-c")} == {
