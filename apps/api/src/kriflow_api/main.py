@@ -76,6 +76,7 @@ from kriflow_connectors import (
     Connectors,
     ConnectorTransport,
     Credentials,
+    Fixable,
     JobCancelled,
     McpTransport,
     Packages,
@@ -726,38 +727,12 @@ def create_app(
         tmp = root / "sandbox/tmp" / stage_id
         started = json.loads(mark.read_text()) if mark.is_file() else {}
         started = started if started.get("visit") == run.send_backs else {}
-        if not taken and (call is None or call.visit != run.send_backs or call.status == "failed"):
+
+        def builder(previous: Path | None, template: Any, resume: bool, fix: str = "") -> None:
+            """The visit's Build Session: from `previous` (a kept build it revises) and
+            `template`, continuing the builder's stored session when `resume`, told `fix` (a
+            refusal of the render to fix) instead of to carry on."""
             try:
-                if started:
-                    template, kept = started["template"], started["previous"]
-                    previous = project.with_name(kept) if kept else None
-                    resume = builder_session(run.id, stage_id) not in (None, started["session"])
-                else:
-                    # A send-back or Rerun revises the last build, kept as build.v<n> (n counting
-                    # visits from 1), even one whose render failed; a stage never run starts
-                    # fresh.
-                    last = call if call is not None and call.visit != run.send_backs else None
-                    previous = project.with_name(f"build.v{last.visit + 1}") if last else None
-                    if previous and (previous.exists() or project.exists()):
-                        build_session.keep(project, previous, made)
-                    else:
-                        previous, template = None, None
-                        base = params.get(build_session.BASE)
-                        start = source / session["starter"]
-                        if base and "templates" in package.manifest:
-                            start = build_session.template(package.manifest, folder, str(base))
-                            fingerprint = build_session.fingerprint(start)
-                            template = {"name": str(base), "fingerprint": fingerprint}
-                        build_session.seed(project, start)
-                    started = {
-                        "visit": run.send_backs,
-                        "session": builder_session(run.id, stage_id),
-                        "template": template,
-                        "previous": previous.name if previous else None,
-                    }
-                    mark.write_text(json.dumps(started))
-                    shutil.rmtree(tmp, ignore_errors=True)  # an earlier visit's, cut short
-                    resume = False
                 limits = {k: float(params[k]) for k in ("max_turns", "minutes") if k in params}
             except ValueError as exc:
                 raise ConnectorError(str(exc)) from exc
@@ -845,10 +820,59 @@ def create_app(
                     note=run.send_back_note(stage.name),
                     resume=resume,
                     tmp=tmp,
+                    fix=fix,
                 )
             except Stopped as exc:
                 raise OverBudget(str(exc)) from exc
             shutil.rmtree(tmp, ignore_errors=True)
+
+        renders = str(session.get("connector", package.name))
+
+        def again(cause: str) -> str:
+            said = "refused the build again after it was sent back once to fix it"
+            return f"{renders} {said}: {cause}"
+
+        if not taken and (call is None or call.visit != run.send_backs or call.status == "failed"):
+            try:
+                if started:
+                    template, kept = started["template"], started["previous"]
+                    previous = project.with_name(kept) if kept else None
+                    resume = builder_session(run.id, stage_id) not in (None, started["session"])
+                else:
+                    # A send-back or Rerun revises the last build, kept as build.v<n> (n counting
+                    # visits from 1), even one whose render failed; a stage never run starts
+                    # fresh.
+                    last = call if call is not None and call.visit != run.send_backs else None
+                    previous = project.with_name(f"build.v{last.visit + 1}") if last else None
+                    if previous and (previous.exists() or project.exists()):
+                        build_session.keep(project, previous, made)
+                    else:
+                        previous, template = None, None
+                        base = params.get(build_session.BASE)
+                        start = source / session["starter"]
+                        if base and "templates" in package.manifest:
+                            start = build_session.template(package.manifest, folder, str(base))
+                            fingerprint = build_session.fingerprint(start)
+                            template = {"name": str(base), "fingerprint": fingerprint}
+                        build_session.seed(project, start)
+                    started = {
+                        "visit": run.send_backs,
+                        "session": builder_session(run.id, stage_id),
+                        "template": template,
+                        "previous": previous.name if previous else None,
+                    }
+                    mark.write_text(json.dumps(started))
+                    shutil.rmtree(tmp, ignore_errors=True)  # an earlier visit's, cut short
+                    resume = False
+            except ValueError as exc:
+                raise ConnectorError(str(exc)) from exc
+            fix = ""
+            if cause := started.get("fixing"):  # sent back by a refusal: the fix goes on
+                if call is not None and call.attempts > started["attempts"]:
+                    raise ConnectorError(again(call.error or cause))  # refused after the fix
+                fix = build.refused(renders, cause)
+            if not started.get("fixed"):  # a fix session that ended is not told again
+                builder(previous, template, resume, fix)
         arguments = session.get("arguments", {})
         then = {
             "calls": session.get("connector", package.name),
@@ -864,7 +888,44 @@ def create_app(
                 },
             },
         }
-        registry.run_stage(run.world_id, run.id, stage_id, then, run.send_backs, recorded)
+
+        def render() -> None:
+            """Calls the render; after a fix, any refusal but an abort fails the stage, saying
+            the build was sent back once already (ADR 0035)."""
+            try:
+                registry.run_stage(run.world_id, run.id, stage_id, then, run.send_backs, recorded)
+            except JobCancelled:
+                raise
+            except ConnectorError as exc:
+                if not started.get("fixing"):
+                    raise
+                said = exc.cause if isinstance(exc, Fixable) else str(exc)
+                raise ConnectorError(again(said)) from exc
+
+        try:
+            render()
+        except Fixable as exc:
+            # A cause the build can fix (issue 651, ADR 0035): back to the builder once, inside
+            # the run's budget, then called again; recorded first, so a restart goes on with it.
+            if taken:
+                raise ConnectorError(f"{renders} refused the build: {exc.cause}") from exc
+            refused = registry.call_for(stage_id)
+            attempts = refused.attempts if refused is not None else 0
+            started = {**started, "fixing": exc.cause, "attempts": attempts}
+            mark.write_text(json.dumps(started))
+            said = (
+                f"{renders} refused the build: {exc.cause}. The builder is told and fixes it,"
+                f" once; then {renders} is called again."
+            )
+            whiteboard.log(stage_id, build.AGENT, "session", said)
+            kept = started.get("previous")
+            previous = project.with_name(kept) if kept else None
+            resume = builder_session(run.id, stage_id) is not None
+            fix = build.refused(renders, exc.cause)
+            builder(previous, started.get("template", template), resume, fix)
+            started["fixed"] = True
+            mark.write_text(json.dumps(started))
+            render()
         if runner.storage.stop_of(run.id) == "pause":  # sent during the render, which ran on
             said = (
                 "The run was paused during the render, so it pauses now that the render is done."

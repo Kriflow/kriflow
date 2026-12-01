@@ -8,6 +8,7 @@ import os
 import shutil
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +75,7 @@ def build_run(
     after: str = "",
     retro: bool = False,
     wait: bool = True,
+    budget: float | None = None,
 ) -> tuple[TestClient, dict]:
     """`inputs` is the build stage's input line (and output, else video.mp4); a notes stage
     writing notes.md runs before it when it names notes.md. `after` is YAML for stages after it;
@@ -99,8 +101,9 @@ def build_run(
     assert added.status_code == 201, added.text
     notes = "  - connector: notes\n    calls: script_writer\n    output: notes.md\n"
     output = "" if "output:" in inputs else "\n    output: video.mp4"
+    spend = f"budget_usd: {budget}\n" if budget is not None else ""
     yaml = f"""name: Script then build
-stages:
+{spend}stages:
   - connector: script
     calls: script_writer
     output: script.md
@@ -593,3 +596,175 @@ def test_a_build_from_a_stage_that_left_no_build_fails_saying_so(
     run = until(client, run["id"], lambda r: r["status"] in ("done", "failed"))
     assert run["status"] == "failed", run
     assert "video left no build" in json.dumps(run)
+
+
+STALE = "sketch: fixable: final.txt is stale: export again."
+"""A refusal naming a cause the build can fix (issue 651), as remotion_render's stale export."""
+
+
+def _finishes(transport: FakeTransport) -> list[str]:
+    return [c[2]["idempotency_key"] for c in transport.calls if c[1] == "finish"]
+
+
+def test_a_render_refusing_a_fixable_cause_goes_back_to_the_builder_once(
+    tmp_path: Path, transport: Rendering, opened: list[TestClient]
+) -> None:
+    """Issue 651: the render refuses the build with a cause the builder can fix; the builder's
+    session is continued, told the cause, inside the run's budget, and the render is called again
+    under a key of its own, with no person involved."""
+
+    def writes(name: str) -> Answer:
+        return Answer(lambda options: (Path(options.cwd) / name).write_text("1"))
+
+    transport.outputs["finish"] = [ConnectorError(STALE), {"ok": True}]
+    script = Script(
+        [writes("v1.css"), Say("v1")], [writes("fixed.css"), Say("Exported again.")], cost=0.37
+    )
+    client, run = build_run(
+        tmp_path, SdkRuntime(transport=script.transport), "{}", opened, transport
+    )
+    assert run["status"] == "done", run
+    video_id = run["stages"][1]["id"]
+    stage = tmp_path / "data/worlds" / run["world_id"] / "runs" / run["id"] / video_id
+    first, again = script.sessions
+    assert first.resume is None
+    assert again.resume == _builder(client, run["id"], video_id)["session_id"]
+    assert script.prompts[1] == build.refused("sketch", "final.txt is stale: export again")
+    assert (stage / "build/v1.css").is_file() and (stage / "build/fixed.css").is_file()
+    assert _finishes(transport) == [video_id, f"{video_id}.fix"]
+    call = client.get(f"/api/stages/{video_id}/call").json()
+    assert (call["status"], call["visit"], call["attempts"]) == ("done", 0, 2)
+    log = client.get(f"/api/runs/{run['id']}/stages/{video_id}/log").json()
+    assert any("final.txt is stale" in e["detail"] and "once" in e["detail"] for e in log)
+    assert run["spent_usd"] == pytest.approx(0.74)  # both sessions, on the run budget
+
+
+def test_a_second_fixable_refusal_fails_the_stage_saying_why(
+    tmp_path: Path, transport: Rendering, opened: list[TestClient]
+) -> None:
+    transport.outputs["finish"] = [ConnectorError(STALE)]
+    script = Script([Say("v1")], [Say("Exported again.")], [Say("never")])
+    client, run = build_run(
+        tmp_path, SdkRuntime(transport=script.transport), "{}", opened, transport
+    )
+    assert run["status"] == "failed", run
+    error = run["stages"][1]["error"]
+    assert "final.txt is stale: export again" in error and "again after" in error, error
+    assert len(script.sessions) == 2 and len(_finishes(transport)) == 2
+
+
+def test_a_plain_refusal_after_the_fix_fails_the_stage_saying_it_was_sent_back(
+    tmp_path: Path, transport: Rendering, opened: list[TestClient]
+) -> None:
+    """ADR 0035: a second refusal of the visit, Fixable or not, says the build was sent back
+    once already."""
+    transport.outputs["finish"] = [ConnectorError(STALE), ConnectorError("sketch: out of disk")]
+    script = Script([Say("v1")], [Say("Exported again.")])
+    client, run = build_run(
+        tmp_path, SdkRuntime(transport=script.transport), "{}", opened, transport
+    )
+    assert run["status"] == "failed", run
+    error = run["stages"][1]["error"]
+    assert "out of disk" in error and "again after it was sent back once" in error, error
+
+
+def test_a_restart_after_the_fix_ended_calls_the_render_without_fixing_again(
+    tmp_path: Path, opened: list[TestClient]
+) -> None:
+    """The api dies after the fixing session ended but before the render was called again: the
+    recovered visit calls the render, and the builder is not told the refusal a second time."""
+
+    class Dies(Rendering):
+        armed = crashed = False
+
+        @contextmanager
+        def session(self, connector: Connector, env: dict[str, str]) -> Iterator[Any]:
+            if self.armed and connector.name == "sketch":
+                self.armed, self.crashed = False, True
+                raise Crash()
+            with super().session(connector, env) as call:
+                yield call
+
+    transport = Dies()
+    transport.outputs["finish"] = [ConnectorError(STALE), {"ok": True}]
+    script = Script([Say("v1")], [Say("Exported again.")], [Say("never")])
+    sdk = SdkRuntime(transport=script.transport)
+
+    class Arms:
+        async def run(self, spec: SessionSpec, hooks: SessionHooks) -> SessionEnd:
+            end = await sdk.run(spec, hooks)
+            transport.armed = len(script.sessions) == 2
+            return end
+
+    client, run = build_run(tmp_path, Arms(), "{}", opened, transport, wait=False)
+    until(client, run["id"], lambda _: transport.crashed)
+    time.sleep(0.5)  # the crash leaves the run in flight
+    client.__exit__(None, None, None)
+    opened.remove(client)
+
+    app = create_app(
+        tmp_path / "data", transport=transport, poll_seconds=0.05, retro=False, runtime=Arms()
+    )
+    client = TestClient(app)
+    client.__enter__()
+    opened.append(client)
+    run = settled(client, run["id"])
+    assert run["status"] == "done", run
+    assert len(script.sessions) == 2 and len(_finishes(transport)) == 2
+
+
+def test_a_refusal_sent_back_survives_a_restart_and_is_still_sent_back_only_once(
+    tmp_path: Path, transport: Rendering, opened: list[TestClient]
+) -> None:
+    """The api restarts during the session fixing the refusal: recovery continues that session,
+    told the cause again (not merely to carry on), and a second refusal then fails the stage
+    instead of sending the build back a second time."""
+    transport.outputs["finish"] = [ConnectorError(STALE)]
+    script = Script([Say("v1")], [Answer(_half), Say("cut short")], [Say("Exported again.")])
+    sdk = SdkRuntime(transport=script.transport)
+
+    class Restarts:
+        async def run(self, spec: SessionSpec, hooks: SessionHooks) -> SessionEnd:
+            end = await sdk.run(spec, hooks)
+            if len(script.sessions) == 2:
+                raise Crash()
+            return end
+
+    client, run = build_run(tmp_path, Restarts(), "{}", opened, transport, wait=False)
+    until(client, run["id"], lambda _: len(script.sessions) == 2)
+    time.sleep(0.5)  # the crash leaves the run in flight
+    client.__exit__(None, None, None)
+    opened.remove(client)
+
+    app = create_app(
+        tmp_path / "data", transport=transport, poll_seconds=0.05, retro=False, runtime=Restarts()
+    )
+    client = TestClient(app)
+    client.__enter__()
+    opened.append(client)
+    run = settled(client, run["id"])
+    assert run["status"] == "failed", run
+    fix = build.refused("sketch", "final.txt is stale: export again")
+    assert script.prompts[1:] == [fix, fix]
+    assert script.sessions[2].resume
+    assert len(_finishes(transport)) == 2 and "again after" in run["stages"][1]["error"]
+
+
+def test_a_fix_the_budget_stops_waits_at_the_budget_gate_and_goes_on_once_raised(
+    tmp_path: Path, transport: Rendering, opened: list[TestClient]
+) -> None:
+    """The send-back is paid from the run's Budget: spent, the fixing session never starts and
+    the stage waits at its budget gate; raised, the fix goes on, still told the refusal."""
+    transport.outputs["finish"] = [ConnectorError(STALE), {"ok": True}]
+    script = Script([Say("v1")], [Say("Exported again.")], cost=0.37)
+    client, run = build_run(
+        tmp_path, SdkRuntime(transport=script.transport), "{}", opened, transport, budget=0.3
+    )
+    assert run["status"] == "waiting_gate" and run["over_budget"], run
+    assert len(script.sessions) == 1 and len(_finishes(transport)) == 1
+    raised = client.post(f"/api/runs/{run['id']}/budget", json={"budget_usd": 5})
+    assert raised.status_code == 200, raised.text
+    run = until(client, run["id"], lambda r: r["status"] in ("done", "failed"))
+    assert run["status"] == "done", run
+    assert script.prompts[1] == build.refused("sketch", "final.txt is stale: export again")
+    assert script.sessions[1].resume and len(_finishes(transport)) == 2

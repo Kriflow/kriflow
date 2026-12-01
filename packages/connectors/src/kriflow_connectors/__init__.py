@@ -48,6 +48,7 @@ from kriflow_connectors.model import (
     Call,
     Connector,
     ConnectorError,
+    Fixable,
     HealthCheck,
     JobCancelled,
     KeyCheck,
@@ -96,6 +97,7 @@ __all__ = [
     "ContractError",
     "Credentials",
     "FakeTransport",
+    "Fixable",
     "HealthCheck",
     "InstallError",
     "JobCancelled",
@@ -168,6 +170,16 @@ _UNSURE = re.compile(r"\bunsure:\s*(.*)", re.S)
 def _unsure(error: str | None) -> str | None:
     """Why a publish call could not tell whether it posted, from its `unsure:` error; else None."""
     found = _UNSURE.search(error or "")
+    return found.group(1).strip().rstrip(".") if found else None
+
+
+_FIXABLE = re.compile(r"\bfixable:\s*(.*)", re.S)
+
+
+def _fixable(connector: Connector, error: str | None) -> str | None:
+    """The cause a stage connector's `fixable:` refusal names; else None, and always for a
+    publish connector, whose calls go outward and are never sent back (issue 651)."""
+    found = _FIXABLE.search(error or "") if connector.kind != "publish" else None
     return found.group(1).strip().rstrip(".") if found else None
 
 
@@ -1749,6 +1761,15 @@ class Connectors:
             raise ConnectorError(f"connector '{name}' has no MCP server installed yet")
         # a new key per visit, so a connector that dedupes on it does the rework
         key = f"{stage_id}.{visit}" if visit else stage_id
+        if (
+            done is not None
+            and done.status == "failed"
+            and done.visit == visit  # sent back in this visit; a Rerun is a call of its own
+            and _fixable(connector, done.error)
+        ):
+            key = f"{key}.fix"  # called again after the fix: never the refusal from a cache
+        elif done is not None and done.status == "running" and connector.kind != "publish":
+            key = str(done.request.get("idempotency_key") or key)  # cut off: the same call
         if connector.kind == "publish":
             if not isinstance(config.get("confirmed"), dict):
                 raise ConnectorError(f"{name} publishes only the values a gate confirmed")
@@ -1876,6 +1897,8 @@ class Connectors:
             self._fail(call, str(exc))
             if connector.kind == "publish" and (why := _unsure(str(exc))) is not None:
                 raise Unsure(_ask(connector, config, why)) from exc
+            if (cause := _fixable(connector, str(exc))) is not None:
+                raise Fixable(str(exc), cause) from exc
             raise
         if response.get("job_id") and response.get("poll"):
             return self.storage.save_call(
@@ -1920,6 +1943,8 @@ class Connectors:
         if status == "failed":
             error = str(answer.get("error") or "the job failed")
             self._fail(call, error)
+            if (cause := _fixable(connector, error)) is not None:
+                raise Fixable(f"{connector.name}: {error}", cause)
             raise ConnectorError(f"{connector.name}: {error}")
         if status == "done":
             if connector.kind == "publish":  # its last answer carries what was posted

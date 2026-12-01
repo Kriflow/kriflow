@@ -17,6 +17,7 @@ from kriflow_connectors import (
     ConnectorError,
     Connectors,
     FakeTransport,
+    Fixable,
     Packages,
     Unsure,
     publish,
@@ -349,3 +350,14 @@ def test_a_preview_that_cannot_be_had_is_a_problem(
     transport.outputs["preview"] = [answer]
     shown = connectors.publish_preview(W, {"calls": "webhook", "params": {}})
     assert shown is not None and any(problem in p for p in shown["problems"])
+
+
+def test_a_publish_refusal_is_never_fixable(
+    connectors: Connectors, transport: FakeTransport
+) -> None:
+    """Issue 651: no send-back for an outward call, whatever its error says."""
+    poster(connectors)
+    transport.outputs["publish"] = [ConnectorError("fixable: the caption is too long")]
+    with pytest.raises(ConnectorError) as refused:
+        connectors.run_stage(W, "run_1", "stage_1", stage())
+    assert not isinstance(refused.value, Fixable)
