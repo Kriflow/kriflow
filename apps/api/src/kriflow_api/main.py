@@ -720,6 +720,10 @@ def create_app(
         # What the visit's build started from, written when it starts: a re-entry of the visit
         # (a pause, a restart) finds it and goes on with the folder and session as they are.
         mark = project.with_name("build.visit")
+        # the session's own TMPDIR, apart from the `/tmp/claude` sessions share: kept with the
+        # visit (a pause or a restart goes on with what it wrote), gone when it ends well or a
+        # new visit starts
+        tmp = root / "sandbox/tmp" / stage_id
         started = json.loads(mark.read_text()) if mark.is_file() else {}
         started = started if started.get("visit") == run.send_backs else {}
         if not taken and (call is None or call.visit != run.send_backs or call.status == "failed"):
@@ -752,6 +756,7 @@ def create_app(
                         "previous": previous.name if previous else None,
                     }
                     mark.write_text(json.dumps(started))
+                    shutil.rmtree(tmp, ignore_errors=True)  # an earlier visit's, cut short
                     resume = False
                 limits = {k: float(params[k]) for k in ("max_turns", "minutes") if k in params}
             except ValueError as exc:
@@ -769,8 +774,7 @@ def create_app(
             # uv's cache for the sessions' scripts (`uv run --with ...`): beside the one package
             # installs use and apart from it, so a session cannot plant a wheel an install trusts
             uv_cache = root / "sandbox/cache/uv-builds"
-            # the session's own TMPDIR, apart from the `/tmp/claude-<uid>` sessions share
-            tmp = root / "sandbox/tmp" / stage_id
+            build.sweep(tmp.parent, tmp)
             for made_here in (store, build.PNPM_LOCKS, uv_cache):
                 made_here.mkdir(mode=0o700, parents=True, exist_ok=True)
             secrets = registry.secret_names(run.world_id) + [
@@ -844,8 +848,7 @@ def create_app(
                 )
             except Stopped as exc:
                 raise OverBudget(str(exc)) from exc
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
+            shutil.rmtree(tmp, ignore_errors=True)
         arguments = session.get("arguments", {})
         then = {
             "calls": session.get("connector", package.name),

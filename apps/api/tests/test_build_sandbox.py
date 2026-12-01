@@ -91,6 +91,45 @@ def test_the_build_sessions_bash_writes_and_reads_its_own_temp_folder_and_no_oth
 
 
 @pytest.mark.skipif(not (SANDBOX and shutil.which("node")), reason="no OS sandbox here")
+def test_the_build_sessions_bash_reads_no_session_files_in_the_claude_config_folder(
+    tmp_path: Path,
+) -> None:
+    """Review of 641: the Claude Code config folder sits outside the data directory on the box
+    (/root/.claude) and holds every session's tool-results and transcripts, other Worlds' too,
+    and the login. Bash reads none of it, its own session's included (the Read tool reads
+    those); only the shell snapshots it sources first stay readable."""
+    data, config = tmp_path / "data", tmp_path / "home/.claude"
+    world = data / "worlds/w"
+    folder = world / "runs/r/video/build"
+    for d in (folder, data / "npm-cache", config / "shell-snapshots"):
+        d.mkdir(parents=True)
+    files = {
+        "other": config / "projects/-data-worlds-w2/sid-2/tool-results/b1.txt",
+        "own": config / "projects/-data-worlds-w/sid-1/tool-results/b1.txt",
+        "transcript": config / "projects/-data-worlds-w2/sid-2.jsonl",
+        "login": config / ".credentials.json",
+    }
+    for f in files.values():
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("secret\n")
+    (config / "shell-snapshots/snapshot.sh").write_text("export X=1\n")
+    sandbox = build.sandbox(folder, world, data, data / "npm-cache", [])
+    rules = build.lend(sandbox, [], [], config)["filesystem"]
+
+    def bash(command: str) -> subprocess.CompletedProcess[str]:
+        args = json.dumps([rules, str(folder.resolve()), command])
+        node = ["node", "--input-type=module", "-e", RUN % RUNTIME, args]
+        return subprocess.run(node, capture_output=True, text=True, timeout=60)
+
+    for name, f in files.items():
+        got = bash(f"cat {f.resolve()}")
+        assert got.returncode != 0 and "secret" not in got.stdout, name
+    assert bash(f"ls {config.resolve()}").returncode != 0
+    read = bash(f". {config.resolve()}/shell-snapshots/snapshot.sh && echo $X")
+    assert read.returncode == 0 and read.stdout == "1\n", read
+
+
+@pytest.mark.skipif(not (SANDBOX and shutil.which("node")), reason="no OS sandbox here")
 def test_the_build_sessions_bash_reads_the_pinned_skill_pack_runs_its_scripts_and_no_more(
     tmp_path: Path,
 ) -> None:

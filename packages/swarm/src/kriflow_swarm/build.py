@@ -6,6 +6,7 @@ Swarm agents have no shell. A build session does, inside its build folder only: 
 sandbox (Seatbelt on macOS, bubblewrap on Linux) runs every Bash command with no way out
 (`allowUnsandboxedCommands: false`, `failIfUnavailable`), writes limited to the build folder, the
 npm cache, the pnpm store, a uv cache and a temp folder of its own, reads of the data directory
+and of the Claude Code config folder (every session's transcripts and tool-results, the login)
 denied except those, the stage's own world (its read-only `assets/` included), the Skill Packs
 that world pins (`packs`, read-only, scripts included) and the install of the package it renders
 with (`installs`, read-only, its programs runnable), and network limited to the domains the
@@ -20,7 +21,9 @@ command.
 import fnmatch
 import os
 import re
+import shutil
 import sys
+import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -181,15 +184,36 @@ def sandbox(
     }
 
 
+CONFIG = "CLAUDE_CONFIG_DIR"
+SNAPSHOTS = "shell-snapshots"
+"""In the config folder: the login shell's snapshot each Bash command sources first."""
+
+
+def config(env: Mapping[str, str] | None = None) -> Path:
+    """The Claude Code config folder of a session given `env`: its CLAUDE_CONFIG_DIR, else the
+    one this process has (the SDK hands the session this process's environment under `env`),
+    else `~/.claude`."""
+    named = (env or {}).get(CONFIG) or os.environ.get(CONFIG) or "~/.claude"
+    return Path(named).expanduser().resolve()
+
+
 def lend(
-    settings: dict[str, Any], installs: Sequence[Path], own: Sequence[Path] = ()
+    settings: dict[str, Any],
+    installs: Sequence[Path],
+    own: Sequence[Path] = (),
+    config_dir: Path | None = None,
 ) -> dict[str, Any]:
     """`settings` (from `sandbox`) with `installs` readable too, never writable: package
-    installs the session may read and run programs from; and `own` (its temp folder) readable
-    and writable."""
+    installs the session may read and run programs from; `own` (its temp folder) readable
+    and writable; and `config_dir` (`config()` when None), the session's Claude Code config
+    folder, denied: every session's transcripts and tool-results, other Worlds' too, and the
+    login are there. The session reads its own tool-results with the Read tool (`refusal`).
+    Only the shell snapshots stay readable, which every Bash command sources first."""
     fs = settings["filesystem"]
+    home = (config_dir or config()).resolve()
     mine = [str(p.resolve()) for p in own]
     read = [*fs["allowRead"], *(str(p.resolve()) for p in installs), *mine]
+    read.append(str(home / SNAPSHOTS))
     write = [*fs["allowWrite"], *mine]
     return {
         **settings,
@@ -197,23 +221,39 @@ def lend(
             **fs,
             "allowWrite": list(dict.fromkeys(write)),
             "allowRead": list(dict.fromkeys(read)),
+            "denyRead": list(dict.fromkeys([*fs["denyRead"], str(home)])),
         },
     }
 
 
 TMP = "CLAUDE_CODE_TMPDIR"
-"""Where the CLI keeps its temp files; its sandbox sets Bash's TMPDIR to `<it>/claude-<uid>`.
-Unset, that is `/tmp/claude-<uid>`, which every session on the host shares."""
+"""Where the CLI keeps its temp files; its sandbox sets Bash's TMPDIR to it, so a session given
+a folder of its own here no longer shares `/tmp/claude` with every session on the host."""
 
 
-def _results(path: str, cwd: Path, session: str | None) -> bool:
+TMP_DAYS = 7
+"""How long a session's temp folder may sit untouched before another build removes it."""
+
+
+def sweep(folder: Path, keep: Path, days: float = TMP_DAYS) -> None:
+    """Remove the temp folders in `folder`, but `keep`, untouched for `days`: a visit paused,
+    failed or cut short keeps its own for when it goes on, and one that never does leaves it."""
+    # ponytail: the folder's own mtime, which a file made at its top moves; a session writing only
+    # deeper for a week loses it, read each file's time if that ever happens
+    cutoff = time.time() - days * 86400
+    for old in folder.iterdir() if folder.is_dir() else ():
+        if old != keep and old.is_dir() and old.stat().st_mtime < cutoff:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+def _results(path: str, cwd: Path, session: str | None, config_dir: Path) -> bool:
     """Whether `path` is in the session's own tool-results folder, where Claude Code keeps a
     tool result too long for the conversation: `<config>/projects/<cwd's name>/<session>/
-    tool-results/`, `<config>` being CLAUDE_CONFIG_DIR or `~/.claude`. Matched by the session
-    id rather than the CLI's name for the cwd, which it hashes when long."""
+    tool-results/`. Matched by the session id rather than the CLI's name for the cwd, which it
+    hashes when long."""
     if not session or not path:
         return False
-    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser().resolve()
+    config = config_dir.resolve()
     target = Path(path).expanduser()
     target = (target if target.is_absolute() else cwd / target).resolve()
     if not target.is_relative_to(config / "projects"):
@@ -240,16 +280,22 @@ def refusal(
     installs: Sequence[Path] = (),
     own: Sequence[Path] = (),
     session: str | None = None,
+    config_dir: Path | None = None,
 ) -> str | None:
     """Why the build session may not make this call, by the path rules; None allows it.
     `installs` are readable as the pinned Skill Packs are (`sandbox`); `own` folders (its temp
-    folder) and the `session`'s own tool-results folder are readable too.
+    folder) and the `session`'s own tool-results folder, in `config_dir` (`config()` when None),
+    are readable too.
+    A Glob or Grep pattern is not resolved through links below its `path`: the CLI's Glob and
+    Grep run its ripgrep without `--follow`, which lists and searches no symlink (checked on
+    the bundled 2.1.310), so a link the session makes to another World shows nothing.
     The Bash check is a tripwire on the command's text; the sandbox is the wall. It reads reads
     only, and only paths spelled in the command: a write into a readable folder, or a path a
     variable or a script puts together, is the sandbox's to deny."""
     build, world_folder, data_dir = build.resolve(), world_folder.resolve(), data_dir.resolve()
     pinned = [*packs(world_folder, data_dir), *(p.resolve() for p in installs)]
     pinned += [p.resolve() for p in own]
+    home = (config_dir or config()).resolve()
     if tool in WRITES:
         if not _within(str(input.get(WRITES[tool]) or ""), build, build):
             return f"{tool} is limited to the build folder {build}."
@@ -258,11 +304,12 @@ def refusal(
         pattern = str(input.get("pattern") or "") if tool == "Glob" else ""
         roots = (build, world_folder, data_dir / SKILLS, *pinned)
         climbs = pattern.startswith(("/", "~")) or ".." in Path(pattern).parts
-        mine = _results(path, build, session)
+        mine = _results(path, build, session, home)
         if not (_within(path, build, *roots) or mine) or climbs:
             return (
                 f"{tool} is limited to the build folder, this world's folder, the Skill Packs"
-                " it pins and the install it renders with."
+                " it pins, the install it renders with, its temp folder and its own"
+                " tool-results."
             )
         if _ENV.search(path):
             return "A .env file is never readable here."
@@ -284,11 +331,13 @@ def refusal(
             command = re.sub(named, lambda m, f=folder: seen(m, f), command)
         if _CLIMBS in command:
             return "Bash may not leave a readable folder, by `..` or by a link."
-        names = {str(data_dir)}
-        if data_dir.is_relative_to(Path.home()):
-            names.add(f"~/{data_dir.relative_to(Path.home())}")
+        names = set()
+        for denied in (data_dir, home):
+            names.add(str(denied))
+            if denied.is_relative_to(Path.home()):
+                names.add(f"~/{denied.relative_to(Path.home())}")
         if any(n in command for n in names) or _ENV.search(command):
-            return "Bash may not name the data directory or a .env file."
+            return "Bash may not name the data directory, the Claude Code config or a .env file."
     return None
 
 

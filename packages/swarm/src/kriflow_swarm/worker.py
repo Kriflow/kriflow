@@ -960,8 +960,10 @@ class Swarm:
         if tmp:
             tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
             env = {**env, builds.TMP: str(tmp)}
+        # the config folder of the env the session gets, so the allow and the deny never drift
+        hooks.config = builds.config(env)
         # one set for the hooks and the sandbox
-        sandbox = builds.lend(sandbox, hooks.installs, hooks.own)
+        sandbox = builds.lend(sandbox, hooks.installs, hooks.own, hooks.config)
 
         def spec(resume: str | None) -> SessionSpec:
             return SessionSpec(
@@ -1614,6 +1616,7 @@ class _BuildHooks(_Hooks):
     data_dir: Path
     installs: Sequence[Path] = ()
     own: Sequence[Path] = ()
+    config: Path | None = None
 
     def _refusal(self, tool: str, input: dict[str, Any]) -> str | None:
         if self.stopped:
@@ -1622,5 +1625,5 @@ class _BuildHooks(_Hooks):
             return f"{tool} is not allowed in this stage."
         return builds.refusal(
             tool, input, self.folder, self.world_folder, self.data_dir, self.installs,
-            self.own, self.session,
+            self.own, self.session, self.config,
         )  # fmt: skip
