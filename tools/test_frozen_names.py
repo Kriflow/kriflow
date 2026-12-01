@@ -38,6 +38,7 @@ DBOS_NAMES = {
     "swarmify.drop_change",
     "swarmify.save",
     "swarmify.execute",
+    "swarmify.aborted",
 }
 
 

@@ -322,6 +322,33 @@ def test_an_ended_run_adds_what_it_spent_to_each_entry_it_held(
     assert lists.get(WORLD, "tickets", "t-a").fields["cost_usd"] == 0.75  # added, not replaced
 
 
+def test_a_gate_answer_moves_the_entry_before_its_run_can_end_and_free_it(
+    runner: Runner, lists: WorldLists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer's move comes first even when the run reads the answer and ends before
+    `decide` returns (a busy api): never lost, and never after the run's own release or its
+    `on_finish` (the flake of the test above in a full parallel run, kriflow#648)."""
+    library(runner, wf_reply=[WORK, CHECK])
+    parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan(on_finish="closed")])
+    wait_for(lambda: [c.status for c in kids(runner, parent.id)] == ["waiting_gate"])
+    (child,) = kids(runner, parent.id)
+    send = runner._send  # pyright: ignore[reportPrivateUsage]
+
+    def slow(run_id: str, message: dict) -> None:
+        send(run_id, message)
+        if message.get("action") == "decide":
+            at(runner, run_id, "done")  # the run ended before `decide` goes on
+
+    monkeypatch.setattr(runner, "_send", slow)
+    runner.decide(child.id, person=True)
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.claimed_by) == ("closed", None)
+    last = lists.history(WORLD, "tickets", "t-b")[-1].payload
+    assert ("claimed_by", None) in last.items() and last["by"] == "run"  # its release
+    moves = [e.payload["to"] for e in lists.history(WORLD, "tickets", "t-b") if "to" in e.payload]
+    assert moves == ["review", "closed"]
+
+
 def test_an_entry_deleted_while_its_child_ran_settles_the_item_and_frees_nothing(
     runner: Runner, lists: WorldLists
 ) -> None:

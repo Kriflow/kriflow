@@ -67,6 +67,7 @@ def trial(
     run = _ok(http.post(f"/api/workflows/{workflow['workflow_id']}/runs", json=start))
     deadline = time.monotonic() + s.timeout_s
     timed_out = False
+    settled: set[tuple[int, int]] = set()
     while run["status"] not in ENDED:
         if time.monotonic() > deadline:
             if timed_out:
@@ -74,7 +75,12 @@ def trial(
             timed_out, deadline = True, time.monotonic() + s.timeout_s  # grace for the abort
             http.post(f"/api/runs/{run['id']}/abort")
         elif run["status"] == "waiting_gate":
-            _settle(http, run["id"])
+            # Each gate once: one answered still reads waiting until its run reads the answer,
+            # and an abort sent meanwhile would win over it (kriflow#648).
+            at = next((st["index"] for st in run["stages"] if st["status"] == "waiting"), -1)
+            if (at, run["send_backs"]) not in settled:
+                settled.add((at, run["send_backs"]))
+                _settle(http, run["id"])
         time.sleep(s.poll_s)
         run = _ok(http.get(f"/api/runs/{run['id']}"))
     library = _ok(http.get(f"/api/worlds/{world_id}/library"))
