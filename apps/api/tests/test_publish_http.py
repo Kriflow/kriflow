@@ -396,14 +396,19 @@ POST = """  - connector: %s
 """
 
 
-@pytest.mark.parametrize("broken", [False, True], ids=["moves", "links-field-broken"])
+@pytest.mark.parametrize(
+    ("broken", "public"),
+    [(False, True), (False, False), (True, True)],
+    ids=["moves", "private-upload", "fields-full"],
+)
 def test_a_listed_entry_is_claimed_approved_and_published_by_both_stages_after_one_gate(
-    running: TestClient, transport: FakeTransport, tmp_path: Path, broken: bool
+    running: TestClient, transport: FakeTransport, tmp_path: Path, broken: bool, public: bool
 ) -> None:
     """Issue 541 end to end: a daily fan-out claims the top Entry, the person's confirm moves
     it, both publish stages after that one gate post, and the Entry ends published with both
-    links and no claim. An Entry whose fields cannot take the links stays where the gate put
-    it, and the posts stand: the stages still end done, nothing posts twice."""
+    links, whether each is public, and no claim. A private upload publishes it too (issue 656),
+    as does a post whose links its fields cannot take: what went out is recorded, never undone,
+    and nothing posts twice."""
     sign_in_fake_publish(tmp_path)
     world, make = setup(running, MAKE + POST % "post" + POST % "again")
     lists = f"/api/worlds/{world}/lists/tickets"
@@ -438,24 +443,20 @@ def test_a_listed_entry_is_claimed_approved_and_published_by_both_stages_after_o
     assert (entry["status"], entry["claimed_by"]) == ("working", made["id"])
 
     transport.outputs["publish"] = [
-        {"id": "v1", "url": "https://youtu.be/v1", "public": True},
-        {"id": "v2", "links": {"again": "https://again.example/v2"}, "public": True},
+        {"id": "v1", "url": "https://youtu.be/v1", "public": public},
+        {"id": "v2", "links": {"again": "https://again.example/v2"}, "public": public},
     ]
     assert running.post(f"/api/runs/{made['id']}/decision", json={}).status_code == 200
     until(lambda: running.get(f"/api/runs/{parent['id']}").json()["status"] == "done")
     assert [c[1] for c in transport.calls if c[0] == "fake_publish"].count("publish") == 2
     entry = running.get(f"{lists}/entries/first").json()
-    if broken:  # over MAX_FIELDS once the links merge in
-        assert (entry["status"], entry["claimed_by"], entry["fields"]["links"]) == (
-            "review",
-            None,
-            "x",
-        )
-        return
     assert (entry["status"], entry["claimed_by"]) == ("published", None)
-    assert entry["fields"]["links"] == {
-        "fake_publish": "https://youtu.be/v1",
-        "again": "https://again.example/v2",
+    if broken:  # over MAX_FIELDS once the links merge in
+        assert "posted" not in entry["fields"] and entry["fields"]["links"] == "x"
+        return
+    assert entry["fields"]["posted"] == {
+        "links": {"fake_publish": "https://youtu.be/v1", "again": "https://again.example/v2"},
+        "public": {"fake_publish": public, "again": public},
     }
     assert running.get(f"{lists}/entries/later").json()["status"] == "new"
 

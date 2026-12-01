@@ -176,6 +176,19 @@ class _ChildEnded:
 
 
 @dataclass(frozen=True)
+class _Settle:
+    """Launch asks the run to settle the open items gate of its fan-out stage at `index` again
+    under today's Item rules (issue 656). Not a machine event: it becomes the answer those rules
+    give, or nothing while an Item still needs a person."""
+
+    index: int
+
+
+Message = RunEvent | _ChildEnded | _Settle
+"""What a run's workflow reads from its control topic."""
+
+
+@dataclass(frozen=True)
 class AtWork:
     """A stage executing in this process."""
 
@@ -288,6 +301,22 @@ class Runner(RunControl):
         )
         self.adopt()
         self.reconcile()
+        self.resettle()
+
+    def resettle(self) -> None:
+        """Ask every run waiting at a fan-out stage's items gate to settle it again (issue 656):
+        a gate opened under older Item rules, or before its Item's child joined the family, goes
+        on as those rules say. The workflow decides, so a person's answer that came first wins."""
+        for run_id in self.storage.active_run_ids():
+            try:
+                run = self.storage.get_run(run_id)
+                if run is None or run.status != "waiting_gate" or run.over_budget:
+                    continue
+                index = next((s.index for s in run.stages if s.status == "waiting"), None)
+                if index is not None and fans(self.storage.stage_def(run_id, index)[1].config):
+                    self._send(run_id, {"action": "settle", "index": index})
+            except Exception:  # one bad row never keeps the api from starting
+                log.exception("run %s: could not settle its items gate again", run_id)
 
     def reconcile(self) -> None:
         """End as failed, stuck, every live run that no workflow will ever read (its workflow is
@@ -602,13 +631,20 @@ def _go(run_id: str) -> str:
     # A run that waited at a gate before stage slots existed replays without them (#486).
     world = _world_of(run_id) if DBOS.patch("stage-slots") else None
     timed = DBOS.patch("not-before")  # a run in flight before `not_before` replays without it
-    events: list[RunEvent | _ChildEnded] = [*_drain(run_id), Started()]
+    events: list[Message] = [*_drain(run_id), Started()]
     error: str | None = None
+    resumed: int | None = None  # a fan-out stage that goes on with its Items as they are
     while True:
         if not events:  # at a gate, paused, waiting on a child, or after a stale message
             events = [e for e in [_as_event(_wait(run_id))] if e is not None]
             continue
         event, events = events[0], events[1:]
+        if isinstance(event, _Settle):
+            settled = _resettled(run_id, event.index)
+            if settled is None:
+                continue  # an Item needs a person, or the gate was answered first
+            resumed = event.index if settled == "wait" else None
+            event = GateAnswered(event.index) if settled == "go" else ItemsRetried(event.index)
         # Read only for a person's message, so runs that took one before this replay as they ran.
         if isinstance(event, MOVES_ON) and DBOS.patch("abort-wins") and _aborted(run_id):
             event = Aborted()  # its own message, queued behind, is never read: the run ended
@@ -628,6 +664,7 @@ def _go(run_id: str) -> str:
         try:
             state, commands = transition(tuple(kinds), state, event)
         except Illegal as exc:
+            resumed = None
             if isinstance(event, Rerun | Skip) and event.change:
                 _drop_change(event.change, str(exc))  # e.g. its stage started meanwhile
             continue  # a stale message, e.g. a resume for a run that is not paused
@@ -642,6 +679,8 @@ def _go(run_id: str) -> str:
         if not start:
             _save(run_id, state, error, gate_opened)
         if state.status in TERMINAL:
+            if parent is None and DBOS.patch("adopted-fork"):
+                parent = _parent_of(run_id)  # a Fork adopted into its family since (issue 656)
             if parent is not None:
                 # ponytail: a parent already ended (aborted first) never reads this, so it stays
                 # in DBOS's notifications table; prune old rows if that table grows noticeably
@@ -666,7 +705,8 @@ def _go(run_id: str) -> str:
                 events = [*held, StageStopped(index)]
                 continue
         if kinds[index] == "workflow":
-            fan, settled, error = _fan_out(run_id, index, entering=True)
+            fan, settled, error = _fan_out(run_id, index, entering=index != resumed)
+            resumed = None
             if fan:  # its children run on; their ends arrive on the control topic
                 events = [*_drain(run_id), *([settled] if settled else [])]
                 continue
@@ -686,7 +726,7 @@ def _go(run_id: str) -> str:
                 DBOS.enqueue_workflow(CHILD_QUEUE, execute_run, child)
             events = list(_drain(run_id))  # then wait for the child's end on the control topic
             continue
-        got: list[RunEvent | _ChildEnded] = []
+        got: list[Message] = []
         if world is None:
             with _at_work_on(run_id, index):
                 result, error = _run_stage(run_id, index)
@@ -812,7 +852,7 @@ def _left(wake: str) -> float:
     return (datetime.fromisoformat(wake) - _current().clock()).total_seconds()
 
 
-def _hold(run_id: str, wake: str) -> list[RunEvent | _ChildEnded]:
+def _hold(run_id: str, wake: str) -> list[Message]:
     """Wait durably until `wake`, holding no slot. Returns the control messages that came
     first, or nothing once the time came. A restart waits on from where it was."""
     with _waiting_lock:
@@ -833,9 +873,9 @@ def _hold(run_id: str, wake: str) -> list[RunEvent | _ChildEnded]:
             _waiting.discard(run_id)
 
 
-def _await_stage(run_id: str) -> tuple[str, str | None, list[RunEvent | _ChildEnded]]:
+def _await_stage(run_id: str) -> tuple[str, str | None, list[Message]]:
     """Wait for the stage's outcome, keeping the control messages that came first, in order."""
-    got: list[RunEvent | _ChildEnded] = []
+    got: list[Message] = []
     while (message := _wait(run_id))["action"] != "stage":
         if (event := _as_event(message)) is not None:
             got.append(event)
@@ -850,10 +890,12 @@ def _world_of(run_id: str) -> str:
     return run.world_id
 
 
-def _as_event(message: dict[str, Any]) -> RunEvent | _ChildEnded | None:
+def _as_event(message: dict[str, Any]) -> Message | None:
     match message["action"]:
         case "child":
             return _ChildEnded(message["child"], message["status"])
+        case "settle":
+            return _Settle(message["index"])
         case "decide" if message.get("retry"):
             return ItemsRetried(message["index"])
         case "decide" if "to" in message:
@@ -877,9 +919,9 @@ def _as_event(message: dict[str, Any]) -> RunEvent | _ChildEnded | None:
             return None
 
 
-def _drain(run_id: str) -> list[RunEvent | _ChildEnded]:
+def _drain(run_id: str) -> list[Message]:
     """Every control message that arrived while the workflow was busy, in order."""
-    events: list[RunEvent | _ChildEnded] = []
+    events: list[Message] = []
     while (message := DBOS.recv(CONTROL_TOPIC, timeout_seconds=0)) is not None:
         if message != WAKE and (event := _as_event(message)) is not None:
             events.append(event)
@@ -909,6 +951,12 @@ def _load(run_id: str) -> tuple[list[str], str, list[str], int, str | None, bool
         raise KeyError(f"run not found: {run_id}")
     kinds, stages = [s.type for s in run.stages], [s.status for s in run.stages]
     return kinds, run.status, stages, run.send_backs, run.parent_run_id, run.over_budget
+
+
+@DBOS.step(name="swarmify.parent_of")
+def _parent_of(run_id: str) -> str | None:
+    run = _current().storage.get_run(run_id)
+    return run.parent_run_id if run else None
 
 
 @DBOS.step(name="swarmify.start_child")
@@ -1036,10 +1084,32 @@ def _fan_next(run_id: str, index: int, entering: bool) -> tuple[list[str], str]:
         return started, "wait"
     _join(runner, run, index, stage_id, [v for _, v in rows])
     approve = bool(stage.config.get("approve"))
-    passed = all(
-        (v.status == "done" and (v.approved or not approve)) or returned(i, v) for i, v in rows
-    )
+    passed = all(_passes(i, v, approve) for i, v in rows)
     return started, "done" if passed else "failed"
+
+
+def _passes(item: Item, view: ItemView, approve: bool) -> bool:
+    """Whether a settled Item needs no person at its stage's items gate."""
+    return (view.status == "done" and (view.approved or not approve)) or returned(item, view)
+
+
+@DBOS.step(name="swarmify.resettled")
+def _resettled(run_id: str, index: int) -> Literal["go", "wait"] | None:
+    """The answer today's Item rules give the open items gate of the fan-out stage at `index`
+    (issue 656): `go` on as continue would when no Item needs a person, `wait` for an Item
+    whose child runs (a Fork adopted into the family) when no other Item needs one, else None,
+    leaving the gate to a person."""
+    runner = _current()
+    run = runner.storage.get_run(run_id)
+    if run is None or run.status != "waiting_gate" or run.over_budget:
+        return None
+    if index >= len(run.stages) or run.stages[index].status != "waiting":
+        return None
+    approve = bool(runner.storage.stage_def(run_id, index)[1].config.get("approve"))
+    rows = runner.storage.items(run_id, index, run.send_backs)
+    if not rows or not all(v.status == "running" or _passes(i, v, approve) for i, v in rows):
+        return None
+    return "wait" if any(v.status == "running" for _, v in rows) else "go"
 
 
 def _retries(runner: Runner, run: Run, stage: StageDef, item: Item, view: ItemView) -> bool:

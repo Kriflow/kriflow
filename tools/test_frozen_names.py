@@ -39,6 +39,8 @@ DBOS_NAMES = {
     "swarmify.save",
     "swarmify.execute",
     "swarmify.aborted",
+    "swarmify.parent_of",
+    "swarmify.resettled",
 }
 
 
