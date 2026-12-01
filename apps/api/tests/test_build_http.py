@@ -74,6 +74,7 @@ def build_run(
     after: str = "",
     retro: bool = False,
     wait: bool = True,
+    budget: float | None = None,
 ) -> tuple[TestClient, dict]:
     """`inputs` is the build stage's input line (and output, else video.mp4); a notes stage
     writing notes.md runs before it when it names notes.md. `after` is YAML for stages after it;
@@ -99,8 +100,9 @@ def build_run(
     assert added.status_code == 201, added.text
     notes = "  - connector: notes\n    calls: script_writer\n    output: notes.md\n"
     output = "" if "output:" in inputs else "\n    output: video.mp4"
+    spend = f"budget_usd: {budget}\n" if budget is not None else ""
     yaml = f"""name: Script then build
-stages:
+{spend}stages:
   - connector: script
     calls: script_writer
     output: script.md
@@ -685,3 +687,23 @@ def test_a_refusal_sent_back_survives_a_restart_and_is_still_sent_back_only_once
     assert script.prompts[1:] == [fix, fix]
     assert script.sessions[2].resume
     assert len(_finishes(transport)) == 2 and "again after" in run["stages"][1]["error"]
+
+
+def test_a_fix_the_budget_stops_waits_at_the_budget_gate_and_goes_on_once_raised(
+    tmp_path: Path, transport: Rendering, opened: list[TestClient]
+) -> None:
+    """The send-back is paid from the run's Budget: spent, the fixing session never starts and
+    the stage waits at its budget gate; raised, the fix goes on, still told the refusal."""
+    transport.outputs["finish"] = [ConnectorError(STALE), {"ok": True}]
+    script = Script([Say("v1")], [Say("Exported again.")], cost=0.37)
+    client, run = build_run(
+        tmp_path, SdkRuntime(transport=script.transport), "{}", opened, transport, budget=0.3
+    )
+    assert run["status"] == "waiting_gate" and run["over_budget"], run
+    assert len(script.sessions) == 1 and len(_finishes(transport)) == 1
+    raised = client.post(f"/api/runs/{run['id']}/budget", json={"budget_usd": 5})
+    assert raised.status_code == 200, raised.text
+    run = until(client, run["id"], lambda r: r["status"] in ("done", "failed"))
+    assert run["status"] == "done", run
+    assert script.prompts[1] == build.refused("sketch", "final.txt is stale: export again")
+    assert script.sessions[1].resume and len(_finishes(transport)) == 2
