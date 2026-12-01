@@ -26,6 +26,8 @@ SCRIPT_WRITER = {
     "kind": "stage",
     "server": "uvx script-mcp",
     "stage_types": ["connector"],
+    # a connector may call the model on the box's own sign-in, as seat_on_mars_story does
+    "credentials": {"CLAUDE_CODE_OAUTH_TOKEN": "oat"},
 }
 
 
@@ -150,7 +152,7 @@ def test_the_builder_writes_the_build_and_the_render_makes_the_video(
     client, run = build_run(
         tmp_path, SdkRuntime(transport=script.transport), "{brief: Loud.}", opened, transport
     )
-    assert run["status"] == "done", run
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
     script_id, video_id = run["stages"][0]["id"], run["stages"][1]["id"]
     folder = tmp_path / "data/worlds" / run["world_id"] / "runs" / run["id"]
     project = folder / video_id / "build"
@@ -165,6 +167,11 @@ def test_the_builder_writes_the_build_and_the_render_makes_the_video(
     assert options.cwd == project
     assert (options.sandbox or {}).get("allowUnsandboxedCommands") is False
     assert options.env["KRIFLOW_PASSWORD"] == options.env["SWARMIFY_PASSWORD"] == ""
+    # the CLI keeps the api's sign-in even when a connector declares it (else "Not logged
+    # in"); only its Bash commands lose it, in the sandbox
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in options.env
+    denied = {c["name"] for c in (options.sandbox or {})["credentials"]["envVars"]}
+    assert {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} <= denied
     store = str((tmp_path / "data/pnpm-store").resolve())  # one pnpm store for every build
     assert options.env["pnpm_config_store_dir"].endswith("/data/pnpm-store")
     filesystem: Any = (options.sandbox or {}).get("filesystem") or {}
@@ -196,7 +203,7 @@ def test_a_build_with_several_inputs_renders_the_first_and_names_the_rest(
     client, run = build_run(
         tmp_path, runtime, "{}", opened, transport, "inputs: [script.md, notes.md]"
     )
-    assert run["status"] == "done", run
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
     script_id, notes_id, video_id = (s["id"] for s in run["stages"])
     folder = tmp_path / "data/worlds" / run["world_id"] / "runs" / run["id"]
     rendered = json.loads((folder / video_id / "artifacts/video.mp4").read_text())
@@ -315,7 +322,7 @@ def test_a_rerun_of_a_build_whose_render_failed_revises_it_in_place(
     applied = client.post(f"/api/runs/{run['id']}/changes", json={**change, "revision": revision})
     assert applied.status_code == 201, applied.text
     run = settled(client, run["id"], send_backs=1)
-    assert run["status"] == "done", run
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
 
     revising = next(p for p in script.prompts if p.startswith("This is a revision"))
     assert note in revising and f"before you change anything: {stage}/build.v1." in revising
@@ -381,7 +388,7 @@ def test_a_build_paused_part_way_resumes_its_session_in_the_same_folder(
 
     assert client.post(f"/api/runs/{run['id']}/resume").status_code == 200
     run = settled(client, run["id"])
-    assert run["status"] == "done", run
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
     first, again = script.sessions
     assert first.resume is None and "Loud." in script.prompts[0]
     assert again.resume == _builder(client, run["id"], video_id)["session_id"]
@@ -424,7 +431,7 @@ def test_a_build_cut_short_by_a_restart_resumes_its_session_in_the_same_folder(
     client.__enter__()
     opened.append(client)
     run = settled(client, run["id"])
-    assert run["status"] == "done", run
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
     video_id = run["stages"][1]["id"]
     stage = tmp_path / "data/worlds" / run["world_id"] / "runs" / run["id"] / video_id
     first, again = script.sessions
@@ -441,7 +448,7 @@ def test_a_build_session_that_died_is_continued_in_the_same_folder(
     client, run = build_run(
         tmp_path, SdkRuntime(transport=script.transport), "{}", opened, transport
     )
-    assert run["status"] == "done", run
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
     video_id = run["stages"][1]["id"]
     stage = tmp_path / "data/worlds" / run["world_id"] / "runs" / run["id"] / video_id
     assert script.sessions[1].resume and script.prompts[1] == build.CONTINUE
@@ -568,7 +575,7 @@ def test_a_preview_build_is_approved_at_a_gate_then_a_later_stage_renders_the_sa
 
     assert client.post(f"/api/runs/{run['id']}/decision", json={}).status_code == 200
     run = until(client, run["id"], lambda r: r["status"] in ("done", "failed"))
-    assert run["status"] == "done", run
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
     assert len(script.sessions) == 2  # the render stage ran no session
     project = folder / preview_id / "build"
     assert (project / "v2.css").is_file() and not (folder / render_id / "build").exists()
@@ -623,7 +630,7 @@ def test_a_render_refusing_a_fixable_cause_goes_back_to_the_builder_once(
     client, run = build_run(
         tmp_path, SdkRuntime(transport=script.transport), "{}", opened, transport
     )
-    assert run["status"] == "done", run
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
     video_id = run["stages"][1]["id"]
     stage = tmp_path / "data/worlds" / run["world_id"] / "runs" / run["id"] / video_id
     first, again = script.sessions
@@ -732,7 +739,7 @@ def test_a_restart_after_the_fix_ended_calls_the_render_without_fixing_again(
     client.__enter__()
     opened.append(client)
     run = settled(client, run["id"])
-    assert run["status"] == "done", run
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
     assert len(script.sessions) == 2 and len(_finishes(transport)) == 2
 
 
@@ -788,6 +795,6 @@ def test_a_fix_the_budget_stops_waits_at_the_budget_gate_and_goes_on_once_raised
     raised = client.post(f"/api/runs/{run['id']}/budget", json={"budget_usd": 5})
     assert raised.status_code == 200, raised.text
     run = until(client, run["id"], lambda r: r["status"] in ("done", "failed"))
-    assert run["status"] == "done", run
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
     assert script.prompts[1] == build.refused("sketch", "final.txt is stale: export again")
     assert script.sessions[1].resume and len(_finishes(transport)) == 2

@@ -807,7 +807,9 @@ def create_app(
                     servers=servers,
                     tools=tools,
                     env={
-                        **dict.fromkeys(secrets, ""),
+                        # blanked for the CLI too, but its own sign-in: a connector may declare
+                        # it (seat_on_mars_story does); the sandbox still denies it to Bash
+                        **dict.fromkeys(set(secrets) - set(build.MODEL_CREDENTIALS), ""),
                         "npm_config_cache": str(cache),
                         "UV_CACHE_DIR": str(uv_cache),
                         **build.pnpm_env(store),
