@@ -70,9 +70,9 @@ test("the gates inbox labels a child run's gate with its parent", async () => {
 
 test("a fan-out stage lists its items with a status chip and a link to each child", async () => {
   const items = [
-    { key: "p1", title: "Paragraph 1", status: "done", approved: false, child: { id: "run_p1", world_id: "world_2", name: "Translate: Paragraph 1" } },
-    { key: "p2", title: "Paragraph 2", status: "failed", approved: false, error: "could not translate", child: { id: "run_p2", world_id: "world_2", name: "Translate: Paragraph 2" } },
-    { key: "p3", title: "Paragraph 3", status: "pending", approved: false, child: null },
+    { key: "p1", title: "Paragraph 1", status: "done", approved: false, retries: 0, child: { id: "run_p1", world_id: "world_2", name: "Translate: Paragraph 1" } },
+    { key: "p2", title: "Paragraph 2", status: "failed", approved: false, retries: 0, error: "could not translate", child: { id: "run_p2", world_id: "world_2", name: "Translate: Paragraph 2" } },
+    { key: "p3", title: "Paragraph 3", status: "pending", approved: false, retries: 0, child: null },
   ];
   const parent = run("running", [stage(0, "translate each", "workflow", "running", { items })], top);
   fakeFetch({
@@ -106,9 +106,9 @@ test("an approve items gate shows each item's output and sends approvals and sen
   const sent: unknown[] = [];
   const child = (id: string) => ({ id, world_id: "world_2", name: `Make: ${id}` });
   const items = [
-    { key: "p1", title: "Paragraph 1", status: "done", approved: true, child: child("run_p1") },
-    { key: "p2", title: "Paragraph 2", status: "done", approved: false, child: child("run_p2") },
-    { key: "p3", title: "Paragraph 3", status: "failed", approved: false, error: "could not translate", child: child("run_p3") },
+    { key: "p1", title: "Paragraph 1", status: "done", approved: true, retries: 0, child: child("run_p1") },
+    { key: "p2", title: "Paragraph 2", status: "done", approved: false, retries: 0, child: child("run_p2") },
+    { key: "p3", title: "Paragraph 3", status: "failed", approved: false, retries: 0, error: "could not translate", child: child("run_p3") },
   ];
   const parent = run("waiting_gate", [stage(0, "split", "connector", "done"), stage(1, "translate each", "workflow", "waiting", { items })], top);
   const review = gate("approve_items", { run_id: "run_top", world_id: "world_1", stage_name: "translate each" });
@@ -143,8 +143,8 @@ test("an approve items gate shows each item's output and sends approvals and sen
 test("a partial approval keeps the approve items gate open with the items as they now stand", async () => {
   const child = (id: string) => ({ id, world_id: "world_2", name: `Make: ${id}` });
   const items = (p1: boolean) => [
-    { key: "p1", title: "Paragraph 1", status: "done", approved: p1, child: child("run_p1") },
-    { key: "p2", title: "Paragraph 2", status: "done", approved: false, child: child("run_p2") },
+    { key: "p1", title: "Paragraph 1", status: "done", approved: p1, retries: 0, child: child("run_p1") },
+    { key: "p2", title: "Paragraph 2", status: "done", approved: false, retries: 0, child: child("run_p2") },
   ];
   let approved = false;
   const parent = () => run("waiting_gate", [stage(0, "split", "connector", "done"), stage(1, "translate each", "workflow", "waiting", { items: items(approved) })], top);

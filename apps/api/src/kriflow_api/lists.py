@@ -27,6 +27,11 @@ class Declared(BaseModel):
     """Statuses whose Entries wait for a person; Needs you says so while any do."""
     published: str | None = None
     """Where an Entry goes when the run holding it publishes; left where it is when None."""
+    working: list[str] = []
+    """Statuses that only show while a run works on an Entry, never stored."""
+    parked: str | None = None
+    """Where an Entry goes once `max_failures` runs failed it; a status named parked if None."""
+    max_failures: int = Field(default=2, ge=1, le=100)
 
 
 class NewEntry(BaseModel):
@@ -106,6 +111,9 @@ def router(lists: WorldLists, world_exists: WorldExists) -> APIRouter:
                 body.rejected,
                 review=body.review,
                 published=body.published,
+                working=body.working,
+                parked=body.parked,
+                max_failures=body.max_failures,
             ),
         )
 

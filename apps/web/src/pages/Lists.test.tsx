@@ -11,9 +11,9 @@ type WorldList = components["schemas"]["WorldList"];
 type Entry = components["schemas"]["Entry"];
 
 const ts = "2026-11-20T10:00:00+00:00";
-const ideas: WorldList = { world_id: "world_1", name: "ideas", statuses: ["pitched", "making"], done: [], rejected: [], review: [], created_at: ts, updated_at: ts, published: null };
+const ideas: WorldList = { world_id: "world_1", name: "ideas", statuses: ["pitched", "making"], done: [], rejected: [], review: [], created_at: ts, updated_at: ts, published: null, working: [], parked: null, max_failures: 2 };
 const entry = (key: string, title: string, claimed_by: string | null = null): Entry => ({
-  list: "ideas", key, title, status: "pitched", score: null, fields: {}, file: null, claimed_by, runs: claimed_by ? [claimed_by] : [], created_at: ts, updated_at: ts,
+  list: "ideas", key, title, status: "pitched", score: null, fields: {}, file: null, claimed_by, runs: claimed_by ? [claimed_by] : [], created_at: ts, updated_at: ts, real_status: "pitched",
 });
 const base = {
   "GET /api/worlds": () => Response.json([{ id: "world_1", name: "Video", purpose: "", created_at: ts }]),
@@ -57,7 +57,7 @@ test("a world with no lists creates one from a form: name, statuses, and which a
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
   await create.click();
   await expect.element(screen.getByText("Created leads.", { exact: true })).toBeVisible(); // a toast
-  expect(sent).toEqual({ statuses: ["new", "contacted", "won", "lost"], done: ["won"], rejected: ["lost"], review: ["new"] });
+  expect(sent).toEqual({ statuses: ["new", "contacted", "won", "lost"], done: ["won"], rejected: ["lost"], review: ["new"], working: [], max_failures: 2 });
   await expect.element(screen.getByText("0 Entries in leads.")).toBeVisible();
 });
 

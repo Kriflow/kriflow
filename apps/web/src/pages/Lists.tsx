@@ -313,7 +313,7 @@ function NewListSheet({ worldId, open, onClose, onMade }: { worldId: string; ope
     const { data, error } = await api
       .PUT("/api/worlds/{world_id}/lists/{name}", {
         params: { path: { world_id: worldId, name: n } },
-        body: { statuses, done: pick("done"), rejected: pick("rejected"), review: pick("review") },
+        body: { statuses, done: pick("done"), rejected: pick("rejected"), review: pick("review"), working: [], max_failures: 2 },
       })
       .finally(() => setBusy(false));
     if (error || !data) return notify(`Could not create: ${why(error)}`, { tone: "error" });

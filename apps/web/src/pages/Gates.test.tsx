@@ -895,8 +895,8 @@ test("on a phone a failed item's long traceback is folded to a few lines and nev
   const error = `Traceback (most recent call last):\n${Array.from({ length: 30 }, (_, i) => `  File "${path}", line ${i}, in render_frame_${i}`).join("\n")}\nRuntimeError: ${path}`;
   const child = (id: string) => ({ id, world_id: "world_1", name: `Make: ${id}` });
   const items = [
-    { key: "p1", title: "Shot 1", status: "done", approved: false, child: child("run_p1") },
-    { key: "p2", title: "Shot 2", status: "failed", approved: false, error, child: child("run_p2") },
+    { key: "p1", title: "Shot 1", status: "done", approved: false, retries: 0, child: child("run_p1") },
+    { key: "p2", title: "Shot 2", status: "failed", approved: false, retries: 0, error, child: child("run_p2") },
   ];
   const parent = run("waiting_gate", [stage(0, "split", "connector", "done"), stage(1, "render each", "workflow", "waiting", { items })], { id: "run_top" });
   fakeFetch({

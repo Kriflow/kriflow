@@ -112,8 +112,10 @@ class Storage(Protocol):
         status: str,
         child_run_id: str | None,
         error: str | None = None,
+        retried: bool = False,
     ) -> None:
-        """Set an Item's status and child; any new status clears its approval."""
+        """Set an Item's status and child; any new status clears its approval. `retried`
+        counts a rerun its stage made by itself."""
         ...
 
     def approve_items(self, run_id: str, index: int, visit: int, keys: list[str]) -> None:

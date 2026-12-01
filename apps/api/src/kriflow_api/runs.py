@@ -111,6 +111,15 @@ class ReviewItems(BaseModel):
 
     approve: list[str] = Field(default_factory=list, max_length=1_000)
     send_back: dict[str, str] = Field(default_factory=dict, max_length=1_000)
+    from_stage: dict[str, str] = Field(default_factory=dict, max_length=1_000)
+    """For a sent-back Item, the stage of its child to run again from; its first unfinished
+    one when not named."""
+
+
+class RetryItem(BaseModel):
+    stage: str | None = None
+    """The stage of the Item's child to run again from (its name or index); where it failed
+    when not named. Every stage before it must have finished."""
 
 
 class Decide(BaseModel):
@@ -696,11 +705,13 @@ def router(
         return run.changes
 
     @api.post("/runs/{run_id}/items/{key}/retry", responses=ACTION_ERRORS)
-    def retry_item(run_id: str, key: str) -> Run:
+    def retry_item(run_id: str, key: str, body: RetryItem | None = None) -> Run:
         """Retry a failed Item of the run's running fan-out stage now, while its siblings still
-        run: its child is forked from where it failed, in the same family. Answers the new child.
-        409 when no fan-out stage runs or the Item has not failed, 404 for an unknown Item."""
-        return act(lambda: runner.retry_item(run_id, key))
+        run: its child is forked from where it failed, or from `stage`, in the same family.
+        Answers the new child. 409 when no fan-out stage runs, the Item has not failed or a
+        stage before `stage` has not finished, 404 for an unknown Item."""
+        stage = body.stage if body else None
+        return act(lambda: runner.retry_item(run_id, key, stage))
 
     @api.post("/runs/{run_id}/items/review", responses=ACTION_ERRORS)
     def review_items(run_id: str, body: ReviewItems) -> Run:
@@ -709,7 +720,11 @@ def router(
         Rerun and its new output replaces the old; once every Item is approved the stage
         finishes. 409 when no such stage is running or waiting, or an Item is not ready for
         it, 404 for an unknown Item, 422 for a send-back without a note."""
-        return act(lambda: runner.review_items(run_id, body.approve, body.send_back, OPERATOR))
+        return act(
+            lambda: runner.review_items(
+                run_id, body.approve, body.send_back, OPERATOR, body.from_stage
+            )
+        )
 
     @api.post("/runs/{run_id}/archive", responses=ACTION_ERRORS)
     def archive(run_id: str) -> Run:

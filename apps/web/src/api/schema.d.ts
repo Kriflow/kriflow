@@ -729,8 +729,9 @@ export interface paths {
         /**
          * Retry Item
          * @description Retry a failed Item of the run's running fan-out stage now, while its siblings still
-         *     run: its child is forked from where it failed, in the same family. Answers the new child.
-         *     409 when no fan-out stage runs or the Item has not failed, 404 for an unknown Item.
+         *     run: its child is forked from where it failed, or from `stage`, in the same family.
+         *     Answers the new child. 409 when no fan-out stage runs, the Item has not failed or a
+         *     stage before `stage` has not finished, 404 for an unknown Item.
          */
         post: operations["retry_item_api_runs__run_id__items__key__retry_post"];
         delete?: never;
@@ -3518,6 +3519,18 @@ export interface components {
             review: string[];
             /** Published */
             published?: string | null;
+            /**
+             * Working
+             * @default []
+             */
+            working: string[];
+            /** Parked */
+            parked?: string | null;
+            /**
+             * Max Failures
+             * @default 2
+             */
+            max_failures: number;
         };
         /**
          * Device
@@ -3595,6 +3608,11 @@ export interface components {
             created_at: string;
             /** Updated At */
             updated_at: string;
+            /**
+             * Real Status
+             * @default
+             */
+            real_status: string;
         };
         /** EvalReport */
         EvalReport: {
@@ -3857,6 +3875,11 @@ export interface components {
              * @default false
              */
             approved: boolean;
+            /**
+             * Retries
+             * @default 0
+             */
+            retries: number;
         };
         /**
          * Judgement
@@ -4786,6 +4809,11 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** RetryItem */
+        RetryItem: {
+            /** Stage */
+            stage?: string | null;
+        };
         /**
          * ReviewItems
          * @description At a fan-out stage with `approve`: the Items approved, and those sent back, each with
@@ -4796,6 +4824,10 @@ export interface components {
             approve?: string[];
             /** Send Back */
             send_back?: {
+                [key: string]: string;
+            };
+            /** From Stage */
+            from_stage?: {
                 [key: string]: string;
             };
         };
@@ -5892,10 +5924,11 @@ export interface components {
          *
          *     With `from_list` its Items are the Entries of a World List query instead (issue 541):
          *     `list`, `status`, `where` (fields equal), `order`, `take` (how many, one when left out),
-         *     `on_start` and `on_finish` (the status an Entry moves to when its child starts and when it
-         *     finishes). Each Entry is claimed for the child that works on it, and its file is the
-         *     child's given input. `runs_by` then picks each Item's workflow from an Entry field through
-         *     a map (`field`, `map`) instead of one `runs`.
+         *     `on_start` (the status an Entry shows while its child works on it, never stored, ADR 0036)
+         *     and `on_finish` (the status it moves to when its child finishes). Each Entry is claimed for
+         *     the child that works on it, and its file is the child's given input. `runs_by` then picks
+         *     each Item's workflow from an Entry field through a map (`field`, `map`) instead of one
+         *     `runs`.
          */
         WorkflowStage: {
             /** Name */
@@ -6037,6 +6070,15 @@ export interface components {
             updated_at: string;
             /** Published */
             published?: string | null;
+            /** Working */
+            working?: string[];
+            /** Parked */
+            parked?: string | null;
+            /**
+             * Max Failures
+             * @default 2
+             */
+            max_failures: number;
         };
         /**
          * WorldPins
@@ -7564,7 +7606,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RetryItem"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

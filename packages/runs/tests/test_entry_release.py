@@ -1,0 +1,364 @@
+"""A run that ends failed or aborted releases its List Entries, and a failed Item recovers
+without a person (issue 652, with issue 649's in-family rerun). The list stays true by
+construction: a working status shows only while a live run holds the Entry, what a run wrote is
+kept labelled, a failure returns the Entry to its queue and parks it after the List's limit, a
+person's abort returns it to review, and an outward effect is recorded, never reversed.
+
+A non-video example: support tickets, each worked by a child run of three stages (look, draft,
+check). Real DBOS on SQLite; fake pin and connector behind it."""
+
+import shutil
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from kriflow_kernel import MIGRATIONS as KERNEL_MIGRATIONS
+from kriflow_kernel.sqlite import connect, migrate
+from kriflow_runs import (
+    MIGRATIONS,
+    Illegal,
+    Pinned,
+    Run,
+    Runner,
+    SqliteStorage,
+    StageDef,
+    WorldLists,
+)  # fmt: skip
+from runs_fakes import wait_for
+
+WORLD = "world_a"
+STATUSES = ["open", "working", "review", "closed", "rejected", "parked"]
+LOOK, DRAFT, CHECK = (StageDef(n, "connector", {"calls": n}) for n in ("look", "draft", "check"))
+ASK = StageDef("ok", "gate", {"ask": "Good reply?", "kind": "approve"})
+
+
+class Desk:
+    """The connector: records (ticket, stage) per call and fails a stage of a ticket while
+    `failing[(ticket, stage)]` is above zero. `before` runs first, as an agent would."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.failing: dict[tuple[str, str], int] = {}
+        self.before: dict[str, object] = {}
+
+    def __call__(self, run: Run, _stage_id: str, stage: StageDef) -> None:
+        ticket = run.name.rsplit(" ", 1)[-1]
+        self.calls.append((ticket, stage.name))
+        if (act := self.before.get(stage.name)) is not None:
+            act(run)  # type: ignore[operator]
+        if self.failing.get((ticket, stage.name), 0) > 0:
+            self.failing[ticket, stage.name] -= 1
+            raise RuntimeError(f"{stage.name} broke on {ticket}")
+
+    def count(self, ticket: str) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for t, s in self.calls:
+            if t == ticket:
+                out[s] = out.get(s, 0) + 1
+        return out
+
+
+def fan(take: int = 1, approve: bool = False, **query: object) -> StageDef:
+    from_list = {"list": "tickets", "status": ["open"], "order": "rank", "take": take}
+    config = {"from_list": {**from_list, "on_start": "working", **query}, "runs": "wf_reply"}
+    config |= {"max_parallel": 4, "as_": "item.md"} | ({"approve": True} if approve else {})
+    return StageDef("each ticket", "workflow", config)
+
+
+@pytest.fixture
+def desk(runner: Runner) -> Desk:
+    fake = Desk()
+    runner.connector = fake
+    return fake
+
+
+@pytest.fixture
+def lists(runner: Runner, storage: SqliteStorage) -> WorldLists:
+    lists = WorldLists(storage.path)
+    runner.lists = lists
+    lists.declare(
+        WORLD, "tickets", STATUSES, done=["closed"], rejected=["rejected"], review=["review"],
+        working=["working"],
+    )  # fmt: skip
+    for key, rank in (("t-a", 3), ("t-b", 1), ("t-c", 2)):
+        lists.add(WORLD, "tickets", key, f"Ticket {key}", fields={"rank": rank})
+    return lists
+
+
+def library(runner: Runner, *stages: StageDef) -> None:
+    runner.pin = lambda wf, _v=None: Pinned(WORLD, wf, 1, "reply", list(stages))
+
+
+def fetch(runner: Runner, run_id: str) -> Run:
+    run = runner.get(run_id)
+    assert run is not None
+    return run
+
+
+def at(runner: Runner, run_id: str, status: str) -> Run:
+    wait_for(lambda: fetch(runner, run_id).status == status, 20)
+    return fetch(runner, run_id)
+
+
+def kids(runner: Runner, run_id: str) -> list[Run]:
+    found = [fetch(runner, c) for c in runner.storage.child_run_ids(run_id)]
+    return sorted(found, key=lambda r: r.created_at)
+
+
+def notes(lists: WorldLists, key: str) -> list[str]:
+    return [e.payload.get("note", "") for e in lists.history(WORLD, "tickets", key)]
+
+
+def test_the_working_status_shows_only_while_a_live_run_holds_the_entry(
+    runner: Runner, desk: Desk, lists: WorldLists
+) -> None:
+    """Rule 1: on_start is shown by the hold, never stored. Once the run ends, for any
+    reason, the Entry shows its real status again."""
+    library(runner, LOOK, ASK)
+    parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
+    wait_for(lambda: [c.status for c in kids(runner, parent.id)] == ["waiting_gate"])
+    (child,) = kids(runner, parent.id)
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.real_status, entry.claimed_by) == ("working", "open", child.id)
+    assert [e.key for e in lists.read(WORLD, "tickets", status=["working"])] == ["t-b"]
+    with pytest.raises(ValueError, match="only while a run works on it"):
+        lists.set_status(WORLD, "tickets", ["t-a"], "working")
+    with pytest.raises(ValueError, match="only while a run works on it"):
+        lists.add(WORLD, "tickets", "t-d", "Ticket t-d", status="working")
+
+    runner.decide(child.id)  # an agent's answer: no Entry move, no on_finish
+    at(runner, parent.id, "done")
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.real_status, entry.claimed_by) == ("open", "open", None)
+    assert lists.read(WORLD, "tickets", status=["working"]) == []
+
+
+def test_a_transient_failure_recovers_in_its_family_from_where_it_failed_without_a_person(
+    runner: Runner, desk: Desk, lists: WorldLists
+) -> None:
+    """Rules 3 and 5: the failed run returns the Entry with a failure count and its reason; the
+    stage reruns the Item once by itself from its failed stage, keeping the paid ones."""
+    library(runner, LOOK, DRAFT, CHECK)
+    desk.failing["t-b", "check"] = 1
+    parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan(on_finish="closed")])
+    done = at(runner, parent.id, "done")
+    (item,) = done.stages[0].items
+    first, second = kids(runner, parent.id)
+    assert (item.status, item.retries, item.child and item.child.id) == ("done", 1, second.id)
+    assert second.parent_run_id == parent.id and second.forked_from is not None
+    assert second.forked_from.id == first.id
+    assert desk.count("t-b") == {"look": 1, "draft": 1, "check": 2}
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.claimed_by, entry.fields["failures"]) == ("closed", None, 1)
+    assert f"run {first.id} failed: RuntimeError: check broke on t-b" in entry.fields["failure"]
+    assert any(n.startswith(f"run {first.id} failed") for n in notes(lists, "t-b"))
+
+
+def test_an_item_that_fails_again_parks_its_entry_and_its_stage_goes_on(
+    runner: Runner, desk: Desk, lists: WorldLists
+) -> None:
+    """Rules 3 and 5: the second failure reaches the List's limit (2 by default), so the Entry
+    goes to parked with the reason and is retried no more. Its Entry is back with its List, so
+    the parent does not wait at a gate for a person."""
+    library(runner, LOOK, DRAFT, CHECK)
+    desk.failing["t-b", "check"] = 9
+    parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
+    done = at(runner, parent.id, "done")
+    assert [(i.status, i.retries) for i in done.stages[0].items] == [("failed", 1)]
+    assert desk.count("t-b") == {"look": 1, "draft": 1, "check": 2}
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.claimed_by, entry.fields["failures"]) == ("parked", None, 2)
+    assert "check broke on t-b" in entry.fields["failure"]
+    moves = [(e.payload.get("from"), e.payload.get("to"))
+             for e in lists.history(WORLD, "tickets", "t-b") if "to" in e.payload]  # fmt: skip
+    assert moves[-1] == ("working", "parked")
+    again = runner.start(WORLD, "wf_p", 1, "Inbox", [fan(status=["open", "parked"], take=3)])
+    at(runner, again.id, "done")
+    assert lists.get(WORLD, "tickets", "t-b").runs == [parent.id, *(c.id for c in
+                                                       kids(runner, parent.id))]  # fmt: skip
+
+
+def test_failures_count_across_runs_up_to_the_lists_limit(
+    runner: Runner, desk: Desk, lists: WorldLists
+) -> None:
+    """Rule 3: below the limit the Entry goes back to its queue and the next run claims it.
+    A list without a parked status still stops claiming it at the limit."""
+    lists.declare(WORLD, "tickets", STATUSES[:-1], working=["working"], max_failures=3)
+    library(runner, LOOK, CHECK)
+    desk.failing["t-b", "check"] = 9
+    first = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
+    at(runner, first.id, "done")
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.fields["failures"]) == ("open", 2)
+
+    second = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
+    at(runner, second.id, "done")
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.fields["failures"]) == ("open", 3)  # no parked status here
+    assert desk.count("t-b")["check"] == 3  # its second run tried it once: the limit
+    third = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
+    at(runner, third.id, "done")
+    assert lists.get(WORLD, "tickets", "t-c").claimed_by is None
+    assert "t-c" in [c.name.rsplit(" ", 1)[-1] for c in kids(runner, third.id)]
+
+    lists.set_status(WORLD, "tickets", ["t-b"], "open", note="fixed the template")
+    assert "failures" not in lists.get(WORLD, "tickets", "t-b").fields  # a person's move
+
+
+def test_a_persons_abort_returns_the_entry_to_review_with_a_note(
+    runner: Runner, desk: Desk, lists: WorldLists
+) -> None:
+    """Rule 3: an abort is a person's call, so the Entry waits for a person, not the queue."""
+    library(runner, LOOK, ASK)
+    parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
+    wait_for(lambda: [c.status for c in kids(runner, parent.id)] == ["waiting_gate"])
+    (child,) = kids(runner, parent.id)
+    runner.abort(child.id, person=True)
+    at(runner, parent.id, "done")  # its Entry is with its List, no gate waits for it
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.claimed_by) == ("review", None)
+    assert "failures" not in entry.fields
+    assert f"run {child.id} was aborted" in notes(lists, "t-b")[-1]
+
+
+def test_what_a_failed_run_wrote_is_kept_and_labelled_with_the_run(
+    runner: Runner, desk: Desk, lists: WorldLists
+) -> None:
+    """Rule 2: fields an agent wrote stay, labelled with the run and how it ended, so they are
+    never taken for finished work. A run that later finishes drops the label."""
+    library(runner, DRAFT, CHECK)
+    desk.failing["t-b", "check"] = 1
+
+    def write(run: Run) -> None:
+        lists.set_fields(WORLD, "tickets", "t-b", {"draft": run.id}, by="writer", run_id=run.id)
+
+    desk.before["draft"] = write
+    parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan(), ASK])
+    wait_for(lambda: len(kids(runner, parent.id)) == 2)
+    first = kids(runner, parent.id)[0]
+    labelled = [e.payload["fields"].get("unfinished") for e in
+                lists.history(WORLD, "tickets", "t-b") if "fields" in e.payload]  # fmt: skip
+    assert {"run": first.id, "ended": "failed", "fields": ["draft"]} in labelled
+    at(runner, parent.id, "waiting_gate")
+    fields = lists.get(WORLD, "tickets", "t-b").fields
+    assert fields["draft"] == first.id and "unfinished" not in fields  # its retry wrote none
+
+
+def test_a_published_entry_stays_published_when_its_run_fails_after(
+    runner: Runner, desk: Desk, lists: WorldLists
+) -> None:
+    """Rule 4: an outward effect is recorded, never reversed: no park, no move back."""
+    lists.declare(
+        WORLD, "tickets", STATUSES, done=["closed"], review=["review"], working=["working"],
+        published="closed",
+    )  # fmt: skip
+    library(runner, DRAFT, CHECK)
+    desk.failing["t-b", "check"] = 9
+    desk.before["draft"] = lambda run: lists.published(WORLD, run.id, {"forum": "https://f/1"})
+    parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan()])
+    at(runner, parent.id, "done")
+    entry = lists.get(WORLD, "tickets", "t-b")
+    assert (entry.status, entry.fields["links"], entry.fields["failures"]) == (
+        "closed", {"forum": "https://f/1"}, 2,
+    )  # fmt: skip
+    assert "published before it failed" in notes(lists, "t-b")[-1]
+
+
+def test_a_failed_item_is_retried_from_a_named_stage_in_its_family(
+    runner: Runner, desk: Desk, lists: WorldLists
+) -> None:
+    """Issue 649: a retry may name the child's stage to run again from; the earlier ones are
+    kept, the fork is the Item's child in the family. A plain Fork of a child is refused."""
+    library(runner, LOOK, DRAFT, CHECK, ASK)
+    lists.declare(WORLD, "tickets", STATUSES, working=["working"], max_failures=9)
+    desk.failing["t-b", "check"] = 2
+    parent = runner.start(WORLD, "wf_p", 1, "Inbox", [fan(take=2)])
+    wait_for(lambda: [(i.status, i.retries) for i in fetch(runner, parent.id).stages[0].items]
+             == [("failed", 1), ("running", 0)])  # fmt: skip
+    link = fetch(runner, parent.id).stages[0].items[0].child
+    assert link is not None
+    failed = fetch(runner, link.id)
+    assert failed.status == "failed"
+    with pytest.raises(Illegal, match="Inbox"):
+        runner.fork(failed.id, 1)
+    with pytest.raises(Illegal, match="check has not finished"):
+        runner.retry_item(parent.id, "t-b", stage="ok")
+    with pytest.raises(Illegal, match="no stage"):
+        runner.retry_item(parent.id, "t-b", stage="nope")
+
+    child = runner.retry_item(parent.id, "t-b", stage="draft")
+    assert child.parent_run_id == parent.id and child.forked_from is not None
+    assert child.forked_from.id == failed.id
+    item = next(i for i in fetch(runner, parent.id).stages[0].items if i.key == "t-b")
+    assert item.child is not None and item.child.id == child.id
+    assert lists.get(WORLD, "tickets", "t-b").claimed_by == child.id  # handed to the fork
+    wait_for(lambda: fetch(runner, child.id).status == "waiting_gate")
+    assert desk.count("t-b") == {"look": 1, "draft": 2, "check": 3}
+    top = [r.id for r in runner.storage.list_runs(WORLD) if r.parent_run_id is None]
+    assert top == [parent.id]
+
+
+def test_migration_derives_working_statuses_and_frees_entries_stuck_in_them(
+    tmp_path: Path,
+) -> None:
+    """Rule 1's migration: a status some from_list stage named as on_start is a working
+    status; an Entry stored in one goes back to the status it had before, or shows it while a
+    live run holds it. Lists a fan-out works gain a parked status."""
+    old = tmp_path / "old"
+    old.mkdir()
+    for f in MIGRATIONS.glob("*.sql"):
+        if int(f.name[:4]) < 73:
+            shutil.copy(f, old / f.name)
+    db = tmp_path / "swarmify.db"
+    with closing(connect(db)) as conn:
+        migrate(conn, KERNEL_MIGRATIONS, old)
+    storage = SqliteStorage(db)
+    now = "2026-11-28T00:00:00+00:00"
+    config = '{"from_list": {"list": "topics", "on_start": "making"}, "runs": "wf_make"}'
+    stage = StageDef("make", "workflow", {})
+    live = storage.add_run(Run("run_live", WORLD, "wf", 1, "Live", "running", now, now, []),
+                           [stage])  # fmt: skip
+    gone = storage.add_run(Run("run_gone", WORLD, "wf", 1, "Gone", "failed", now, now, []),
+                           [stage])  # fmt: skip
+    with closing(connect(db)) as conn:
+        conn.execute("UPDATE run_stages SET config = ?", (config,))
+        conn.execute(
+            "INSERT INTO world_lists (world_id, name, statuses, done, created_at, updated_at)"
+            ' VALUES (?, \'topics\', \'["new", "approved", "making", "made"]\','
+            " '[\"made\"]', ?, ?)",
+            (WORLD, now, now),
+        )
+        for key, status, holder in (
+            ("stuck", "making", None), ("held", "making", live.id), ("ready", "approved", None),
+            ("lost", "making", None),
+        ):  # fmt: skip
+            conn.execute(
+                "INSERT INTO list_entries (world_id, list, key, title, status, claimed_by,"
+                " created_at, updated_at) VALUES (?, 'topics', ?, ?, ?, ?, ?, ?)",
+                (WORLD, key, key, status, holder, now, now),
+            )
+        for key, run in (("stuck", gone.id), ("held", live.id)):
+            conn.execute(
+                "INSERT INTO events (id, world_id, run_id, ts, type, payload) VALUES"
+                " (?, ?, ?, ?, 'entry.changed', ?)",
+                (f"evt_{key}", WORLD, run, now,
+                 f'{{"list": "topics", "key": "{key}", "from": "approved", "to": "making",'
+                 ' "by": "run", "note": ""}'),
+            )  # fmt: skip
+        conn.commit()
+        migrate(conn, KERNEL_MIGRATIONS, MIGRATIONS)
+    lists = WorldLists(db)
+    declared = lists.get_list(WORLD, "topics")
+    assert (declared.working, declared.parked, declared.max_failures) == (["making"], "parked", 2)
+    assert declared.statuses == ["new", "approved", "making", "made", "parked"]
+    shown = {e.key: (e.status, e.real_status, e.claimed_by) for e in lists.read(WORLD, "topics")}
+    assert shown == {
+        "stuck": ("approved", "approved", None),
+        "held": ("making", "approved", live.id),
+        "ready": ("approved", "approved", None),
+        "lost": ("new", "new", None),  # no move into making on record: the list's first
+    }
+    last = lists.history(WORLD, "topics", "stuck")[-1].payload
+    assert (last["from"], last["to"], last["by"]) == ("making", "approved", "kriflow")
+    assert "issue 652" in last["note"]

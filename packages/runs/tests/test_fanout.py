@@ -198,10 +198,13 @@ def test_a_failed_item_never_stops_its_siblings_and_its_gate_retries_only_it(
     runner: Runner, translate: Translate, tmp_path: Path, notifier: FakeNotifier
 ) -> None:
     library(runner, [TRANSLATE], paragraphs=cards(tmp_path, 3))
-    translate.failing["Paragraph 2"] = 1
+    translate.failing["Paragraph 2"] = 2  # its stage reruns it once by itself (issue 652)
     parent = runner.start("world_a", "wf_p", 1, "Book", [LIST, fan()])
     waiting = at(runner, parent.id, "waiting_gate")
-    assert [i.status for i in waiting.stages[STAGE].items] == ["done", "failed", "done"]
+    assert [(i.status, i.retries) for i in waiting.stages[STAGE].items] == [
+        ("done", 0), ("failed", 1), ("done", 0),
+    ]  # fmt: skip
+    failed = waiting.stages[STAGE].items[1].child
     (gate,) = runner.gates()
     assert (gate.run_id, gate.kind, gate.stage_name) == (parent.id, "items", "translate each")
     assert "Paragraph 2 (p2): RuntimeError: could not translate Paragraph 2" in gate.ask
@@ -216,8 +219,13 @@ def test_a_failed_item_never_stops_its_siblings_and_its_gate_retries_only_it(
     done = at(runner, parent.id, "done")
     assert [i.status for i in done.stages[STAGE].items] == ["done", "done", "done"]
     assert {t: len(s) for t, s in translate.seen.items()} == {
-        "Paragraph 1": 1, "Paragraph 2": 2, "Paragraph 3": 1,
+        "Paragraph 1": 1, "Paragraph 2": 3, "Paragraph 3": 1,
     }  # fmt: skip
+    retried = done.stages[STAGE].items[1].child  # in the family, from where it failed (649)
+    assert retried is not None and failed is not None
+    again = fetch(runner, retried.id)
+    assert again.parent_run_id == parent.id and again.forked_from is not None
+    assert again.forked_from.id == failed.id
     assert [i["status"] for i in joined(tmp_path, done)] == ["done"] * 3
 
 
@@ -415,10 +423,10 @@ def test_a_failed_item_is_retried_now_from_where_its_child_failed_while_siblings
     runner: Runner, translate: Translate, tmp_path: Path
 ) -> None:
     library(runner, [TRANSLATE, REVIEW], paragraphs=cards(tmp_path, 3))
-    translate.failing["Paragraph 2"] = 1
+    translate.failing["Paragraph 2"] = 2
     parent = runner.start("world_a", "wf_p", 1, "Book", [LIST, fan(most=3)])
-    wait_for(lambda: [i.status for i in fetch(runner, parent.id).stages[STAGE].items]
-             == ["running", "failed", "running"], 20)  # fmt: skip
+    wait_for(lambda: [(i.status, i.retries) for i in fetch(runner, parent.id).stages[STAGE].items]
+             == [("running", 0), ("failed", 1), ("running", 0)], 20)  # fmt: skip
     with pytest.raises(Illegal, match="only a failed one"):
         runner.retry_item(parent.id, "p1")
     failed = next(i.child for i in fetch(runner, parent.id).stages[STAGE].items if i.key == "p2")
@@ -436,7 +444,7 @@ def test_a_failed_item_is_retried_now_from_where_its_child_failed_while_siblings
     ]  # fmt: skip
     retried = next(i.child for i in done.stages[STAGE].items if i.key == "p2")
     assert retried is not None and retried.id == child.id
-    assert len(translate.seen["Paragraph 2"]) == 2
+    assert len(translate.seen["Paragraph 2"]) == 3
 
 
 def out(tmp_path: Path, run: Run, key: str) -> str:
@@ -520,7 +528,7 @@ def test_a_failed_item_of_an_approve_stage_is_sent_back_from_where_it_failed(
     runner: Runner, translate: Translate, tmp_path: Path
 ) -> None:
     library(runner, [TRANSLATE], paragraphs=cards(tmp_path, 2))
-    translate.failing["Paragraph 1"] = 1
+    translate.failing["Paragraph 1"] = 2
     parent = runner.start("world_a", "wf_p", 1, "Book", [LIST, fan(approve=True)])
     at(runner, parent.id, "waiting_gate")
     (gate,) = runner.gates()
@@ -528,7 +536,7 @@ def test_a_failed_item_of_an_approve_stage_is_sent_back_from_where_it_failed(
     with pytest.raises(Illegal, match="only a finished one"):
         runner.review_items(parent.id, approve=["p1"])
     runner.review_items(parent.id, approve=["p2"], send_back={"p1": "Try again"})
-    wait_for(lambda: len(translate.seen.get("Paragraph 1", [])) == 2)
+    wait_for(lambda: len(translate.seen.get("Paragraph 1", [])) == 3)
     regated(runner, parent.id)
     runner.review_items(parent.id, approve=["p1"])
     at(runner, parent.id, "done")
@@ -540,16 +548,20 @@ def test_a_rerun_inside_an_ended_child_run_is_refused_and_points_at_the_parent_g
     """Issue 523: a Fork of an ended child run would have no parent, so the parent's Item
     would never see it. Every change that would fork it is refused, naming the parent."""
     library(runner, [TRANSLATE], paragraphs=cards(tmp_path, 2))
-    translate.failing["Paragraph 1"] = 1
+    translate.failing["Paragraph 1"] = 2
     parent = runner.start("world_a", "wf_p", 1, "Book", [LIST, fan(approve=True)])
-    at(runner, parent.id, "waiting_gate")
-    (failed,) = [c for c in children(runner, parent.id) if c.status == "failed"]
+    waiting = at(runner, parent.id, "waiting_gate")
+    link = waiting.stages[STAGE].items[0].child
+    assert link is not None
+    failed = fetch(runner, link.id)
     rerun = RunChange("rerun", failed.stages[0].id, {"note": "again"})
     proposal = runner.propose(failed.id, rerun)
     assert any("Book" in v and "gate" in v for v in proposal.violations), proposal.violations
     with pytest.raises(Illegal, match="Book"):
         runner.apply(failed.id, rerun, proposal.revision, "operator")
-    assert len(children(runner, parent.id)) == 2
+    with pytest.raises(Illegal, match="Book"):  # a plain Fork too (issue 649)
+        runner.fork(failed.id, 0)
+    assert len(children(runner, parent.id)) == 3  # p2, p1 and the rerun its stage made
     assert [r for r in runner.storage.list_runs(failed.world_id) if r.parent_run_id is None] == []
 
 
@@ -613,10 +625,10 @@ def test_a_retried_item_runs_its_workflows_current_version_from_where_it_failed(
 ) -> None:
     """Issue 624: a fix saved since the child started reaches the retry."""
     library(runner, [PREP, TRANSLATE, REVIEW], paragraphs=cards(tmp_path, 2))
-    translate.failing["Paragraph 2"] = 1
+    translate.failing["Paragraph 2"] = 2
     parent = runner.start("world_a", "wf_p", 1, "Book", [LIST, fan()])
-    wait_for(lambda: [i.status for i in fetch(runner, parent.id).stages[STAGE].items]
-             == ["running", "failed"], 20)  # fmt: skip
+    wait_for(lambda: [(i.status, i.retries) for i in fetch(runner, parent.id).stages[STAGE].items]
+             == [("running", 0), ("failed", 1)], 20)  # fmt: skip
     failed = next(i.child for i in fetch(runner, parent.id).stages[STAGE].items if i.key == "p2")
     assert failed is not None and fetch(runner, failed.id).workflow_version == 1
     resave(runner, [PREP, TRANSLATE, REVIEW])
@@ -628,14 +640,14 @@ def test_a_retried_item_runs_its_workflows_current_version_from_where_it_failed(
     while fetch(runner, parent.id).status != "done":
         approve(runner, parent.id)
         wait_for(lambda: True, 0.05)
-    assert len(translate.seen["Paragraph 2"]) == 2
+    assert len(translate.seen["Paragraph 2"]) == 3
 
 
 def test_a_sent_back_item_runs_its_workflows_current_version(
     runner: Runner, translate: Translate, tmp_path: Path
 ) -> None:
     library(runner, [PREP, TRANSLATE], paragraphs=cards(tmp_path, 2))
-    translate.failing["Paragraph 1"] = 1
+    translate.failing["Paragraph 1"] = 2
     parent = runner.start("world_a", "wf_p", 1, "Book", [LIST, fan(approve=True)])
     at(runner, parent.id, "waiting_gate")
     resave(runner, [PREP, TRANSLATE])
@@ -646,14 +658,14 @@ def test_a_sent_back_item_runs_its_workflows_current_version(
     assert child is not None
     redone = fetch(runner, child.id)
     assert (redone.workflow_version, redone.fork_stage_index, redone.status) == (2, 1, "done")
-    assert translate.notes["Paragraph 1"] == ["", "Try again"]
+    assert translate.notes["Paragraph 1"] == ["", "", "Try again"]
 
 
 def test_a_current_version_with_other_stages_before_the_fork_point_starts_the_item_afresh(
     runner: Runner, translate: Translate, tmp_path: Path
 ) -> None:
     library(runner, [PREP, TRANSLATE], paragraphs=cards(tmp_path, 1))
-    translate.failing["Paragraph 1"] = 1
+    translate.failing["Paragraph 1"] = 2
     parent = runner.start("world_a", "wf_p", 1, "Book", [LIST, fan(approve=True)])
     at(runner, parent.id, "waiting_gate")
     renamed = StageDef("gather", "connector", {"calls": "prep"})
@@ -667,5 +679,5 @@ def test_a_current_version_with_other_stages_before_the_fork_point_starts_the_it
     assert (redone.workflow_version, redone.fork_stage_index) == (2, 0)
     assert [s.name for s in redone.stages] == ["gather", "translate"]
     assert redone.status == "done"
-    first, second = translate.seen["Paragraph 1"]
-    assert first == second  # the same given Item
+    first, second, third = translate.seen["Paragraph 1"]
+    assert first == second == third  # the same given Item
