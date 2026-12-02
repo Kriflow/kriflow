@@ -3,7 +3,11 @@ only the workflows of the running application version, so launch adopts every ru
 in flight under another one; a live run that no workflow will ever read is ended as stuck at
 launch, never left waiting; and abort ends a run its workflow is not there to end."""
 
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from dbos import DBOS
@@ -334,3 +338,100 @@ def test_launch_goes_on_when_one_stuck_run_cannot_be_ended(
         assert status(storage, good.id) == "failed"
     finally:
         r.shutdown()
+
+
+def _hold_gate_wait(
+    storage: SqliteStorage, monkeypatch: MonkeyPatch, until: Callable[[], object]
+) -> threading.Event:
+    """The run's workflow, slow as on a loaded box, reaches its wait at the gate only once
+    `until` returns, the first time. Returns what is set once that wait is over."""
+    real, over, first = runner._wait, threading.Event(), [True]
+
+    def held(run_id: str) -> dict[str, Any]:
+        if status(storage, run_id) == "waiting_gate" and first and first.pop():
+            until()
+            try:
+                return real(run_id)
+            finally:
+                over.set()
+        return real(run_id)
+
+    monkeypatch.setattr(runner, "_wait", held)
+    return over
+
+
+def test_shutdown_waits_for_a_run_workflow_still_on_its_way_to_its_wait(
+    tmp_path: Path,
+    storage: SqliteStorage,
+    connector: FakeConnector,
+    notifier: FakeNotifier,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """kriflow#659: shutdown wound down only the workflows already in their wait, so one still
+    on its way met DBOS destroyed, or not yet launched again, and its run ended stuck."""
+
+    def late() -> None:
+        runner._stopping.wait(10)
+        time.sleep(2)
+
+    over = _hold_gate_wait(storage, monkeypatch, late)
+    first = make(storage, connector, tmp_path)
+    first.launch()
+    run = first.start("world_1", "wf_1", 1, "Fine", STAGES)
+    wait_for(lambda: status(storage, run.id) == "waiting_gate")
+    first.shutdown()
+    assert over.is_set()
+
+    second = make(storage, connector, tmp_path, notifier=notifier)
+    second.launch()
+    try:
+        assert status(storage, run.id) == "waiting_gate"
+        second.decide(run.id)
+        # saved done before it is notified, so the event may come just after
+        wait_for(
+            lambda: (
+                [e.payload["run_id"] for e in notifier.events if e.type == "run.ended"] == [run.id]
+            )
+        )
+    finally:
+        second.shutdown()
+
+
+def test_a_run_workflow_that_outlives_its_launch_leaves_its_run_to_the_next(
+    tmp_path: Path,
+    storage: SqliteStorage,
+    connector: FakeConnector,
+    notifier: FakeNotifier,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """kriflow#659: a workflow of the launch that ended raises once it touches DBOS (here
+    between the next launch's DBOS() and DBOS.launch()): that is the shutdown, not the run's
+    failure, so the run is left for the next launch to recover, never ended stuck."""
+    relaunching, real_adopt = threading.Event(), runner._adopt_versions
+    over = _hold_gate_wait(storage, monkeypatch, lambda: relaunching.wait(10))
+
+    def adopt(system_db: Path) -> None:
+        relaunching.set()
+        over.wait(10)
+        real_adopt(system_db)
+
+    first = make(storage, connector, tmp_path)
+    first.launch()
+    run = first.start("world_1", "wf_1", 1, "Fine", STAGES)
+    wait_for(lambda: status(storage, run.id) == "waiting_gate")
+    first.shutdown(seconds=0.3)
+    monkeypatch.setattr(runner, "_adopt_versions", adopt)  # in the next launch
+
+    second = make(storage, connector, tmp_path, notifier=notifier)
+    second.launch()
+    try:
+        assert over.is_set() and status(storage, run.id) == "waiting_gate"
+        second.decide(run.id)
+        # saved done before it is notified, so the event may come just after
+        wait_for(
+            lambda: (
+                [e.payload["run_id"] for e in notifier.events if e.type == "run.ended"] == [run.id]
+            )
+        )
+    finally:
+        second.shutdown()
