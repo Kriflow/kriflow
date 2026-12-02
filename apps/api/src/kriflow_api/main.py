@@ -642,8 +642,12 @@ def create_app(
 
     connectors_log, registry.on_blocked = registry.on_blocked, blocked
     world_svc = world_service(root, on_create=registry.offer_defaults)
+    # A default a world was only given follows a newer one (issue 391), unless a saved
+    # workflow version of the world records its pin.
+    saved = WorkflowStorage(migrated_db(root)).all_versions()
     for world in world_svc.list_all():
-        registry.offer_defaults(world.id)
+        recorded = {p for w, v in saved if w == world.id for p in v.packages.items()}
+        registry.offer_defaults(world.id, recorded)
     memory = Memory(migrated_db(root), root)
     channels = notification_service(root)
     # Web Push to the operator's browsers (issue 459). Its notify only queues, so it goes first.

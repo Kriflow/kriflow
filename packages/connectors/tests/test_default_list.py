@@ -13,7 +13,7 @@ import pytest
 import kriflow_connectors.packages as packages_module
 from kriflow_connectors import DEFAULT_LIST, Connectors, InstallError
 from kriflow_connectors.fake import default_list, tag_package
-from kriflow_connectors.packages import RECORD
+from kriflow_connectors.packages import MANIFEST, RECORD
 
 FIXTURES = Path(__file__).parent / "fixtures/packages"
 REPO = Path(__file__).parents[3]
@@ -78,7 +78,7 @@ def test_a_default_that_does_not_fetch_is_logged_and_the_others_install(
     assert "the default package probe 9.9.9 did not install" in caplog.text
 
 
-def test_worlds_are_given_defaults_once_and_keep_their_pins_when_the_list_moves(
+def test_worlds_are_given_defaults_once_and_one_only_given_follows_the_list(
     connectors: Connectors, listed: Path
 ) -> None:
     connectors.install_defaults()
@@ -93,7 +93,7 @@ def test_worlds_are_given_defaults_once_and_keep_their_pins_when_the_list_moves(
     ]
     connectors.offer_defaults("w1")
     connectors.offer_defaults("w2")
-    assert connectors.enabled("w1")["echo"] == "1.0.0"  # the box never moves a pin
+    assert connectors.enabled("w1")["echo"] == "2.0.0"  # only given it: follows (issue 391)
     assert connectors.enabled("w2")["echo"] == "2.0.0"
 
 
@@ -168,3 +168,17 @@ def test_a_missing_default_list_installs_only_the_core_s_own(
     assert "the Default List" in caplog.text
     with pytest.raises(InstallError):
         connectors.packages.manifest("echo", "1.0.0")
+
+
+def test_a_core_default_whose_manifest_changed_under_its_version_is_flagged_and_left_out(
+    connectors: Connectors, listed: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue 366: the installed copy is kept, so the change would never reach the box."""
+    connectors.install_defaults()
+    manifest = connectors.packages.repo / "connectors/python_script" / MANIFEST
+    manifest.write_text(manifest.read_text().replace('label = "', 'label = "New '))
+    connectors.install_defaults()
+    problem = "connectors/python_script changed its Manifest but not its version 1.0.0"
+    assert f"the default package python_script is left out: {problem}" in caplog.text
+    (listed_one,) = [p for p in connectors.packages.list() if p.name == "python_script"]
+    assert (listed_one.state, listed_one.problem) == ("installed", problem)

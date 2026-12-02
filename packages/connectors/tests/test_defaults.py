@@ -83,12 +83,12 @@ def test_each_world_is_given_the_defaults_once_and_its_choice_stands(
     connectors.offer_defaults("w1")
     assert connectors.enabled("w1") == {"probe": "1.0.0"}
 
-    # A newer default: worlds keep their pins, a new world is given the newer one.
+    # A newer default: a new world is given it, one only given the old one follows it.
     release(repo, "probe", "1.1.0")
     connectors.install_defaults()
     connectors.offer_defaults("w1")
     connectors.offer_defaults("w2")
-    assert connectors.enabled("w1") == {"probe": "1.0.0"}
+    assert connectors.enabled("w1") == {"probe": "1.1.0"}
     assert connectors.enabled("w2") == {"echo": "1.0.0", "probe": "1.1.0"}
 
     connectors.delete_world("w1")
@@ -108,3 +108,24 @@ def test_a_declared_service_is_checked_at_each_url_its_setting_holds(
     assert down.name == "http://127.0.0.1:9" and not down.ok and down.message
     probe = connectors.find("w1", "probe")
     assert probe is not None and connectors.health(probe) == []
+
+
+def test_a_world_that_set_a_default_up_or_saved_a_workflow_with_it_keeps_its_pin(
+    connectors: Connectors, repo: Path
+) -> None:
+    """Issue 391: only a world that was merely given a default follows a newer one; the others
+    keep their pin and switch with the usual preview."""
+    connectors.install_defaults()
+    for world in ("given", "set_up", "saved"):
+        connectors.offer_defaults(world)
+    connectors.setups.put_value("probe", "set_up", "voice", "high")
+    release(repo, "probe", "1.1.0")
+    connectors.install_defaults()
+    connectors.offer_defaults("given")
+    connectors.offer_defaults("set_up")
+    connectors.offer_defaults("saved", {("probe", "1.0.0")})
+    assert {w: connectors.enabled(w)["probe"] for w in ("given", "set_up", "saved")} == {
+        "given": "1.1.0",
+        "set_up": "1.0.0",
+        "saved": "1.0.0",
+    }
