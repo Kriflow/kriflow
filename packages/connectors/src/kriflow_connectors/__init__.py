@@ -26,7 +26,7 @@ import stat
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -65,6 +65,7 @@ from kriflow_connectors.packages import (
     manifest_diff,
     read_manifest,
     resource_names,
+    version_key,
 )
 from kriflow_connectors.person_check import PersonChecks
 from kriflow_connectors.ports import ConnectorTransport, Storage
@@ -479,8 +480,17 @@ class Connectors:
         the package versions its workflow version recorded (issue 223), which win over the
         world's current pins."""
         enabled = self.storage.enabled_packages(world_id)
-        chosen = {n: (pins or {}).get(n, v) for n, v in enabled.items()}
-        packaged = [self.package_connector(world_id, n, v) for n, v in chosen.items()]
+        packaged = []
+        for n, v in enabled.items():
+            recorded = (pins or {}).get(n, v)
+            c = self.package_connector(world_id, n, recorded)
+            if c is None and recorded != v:
+                # a recorded version gone unusable (issue 366) falls back to the world's pin
+                log.warning(
+                    "%s: %s %s is unusable, so its pin %s is used", world_id, n, recorded, v
+                )
+                c = self.package_connector(world_id, n, v)
+            packaged.append(c)
         return [c for c in packaged if c]
 
     # Connector Packages a world enables (ADR 0023)
@@ -527,12 +537,7 @@ class Connectors:
             raise ValueError(f"'{name}' is an Agent Tool the core gives swarm stages")
         if name == SESSION_FILL:
             raise ValueError(f"'{name}' is reserved: a Skill Pack request filled by the session")
-        pinned = self.storage.enabled_packages(world_id).get(name)
-        try:
-            new = self.packages.manifest(name, version)
-            old = self.packages.manifest(name, pinned) if pinned else {}
-        except (InstallError, ManifestError) as exc:
-            raise ValueError(str(exc)) from exc
+        new, old = self._manifests(world_id, name, version)
         self._to_world(world_id, name, old, new)
         needs = self.switch(world_id, name, version)["needs"]
         if needs:
@@ -546,17 +551,32 @@ class Connectors:
         hold a switch back (a first enable sets them up after). Raises ValueError when a
         version is not installed or valid."""
         pinned = self.storage.enabled_packages(world_id).get(name)
-        try:
-            new = self.packages.manifest(name, version)
-            old = self.packages.manifest(name, pinned) if pinned else {}
-        except (InstallError, ManifestError) as exc:
-            raise ValueError(str(exc)) from exc
-        diff = manifest_diff(old, new)
+        new, old = self._manifests(world_id, name, version)
+        diff = manifest_diff(new if pinned and not old else old, new)  # unusable: no diff
         labels = {f["key"]: f["label"] for f in setup.fields(new)}
         unset = setup.missing(new, setup.resolve(new, *self.setups.values(name, world_id)))
         # a first enable never waits: its Setup form is filled in once it is enabled
         needs = [labels[k] for k in diff["required"] if pinned and k in unset]
         return {"from": pinned, "to": version, **diff, "needs": needs}
+
+    def _manifests(
+        self, world_id: str, name: str, version: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The Manifest of `version` and of the world's pin: {} when it pins none, or pins a
+        version gone or no longer valid, which a switch moves away from (issue 366). Raises
+        ValueError when `version` is not installed or valid."""
+        try:
+            new = self.packages.manifest(name, version)
+        except (InstallError, ManifestError) as exc:
+            raise ValueError(str(exc)) from exc
+        pinned = self.storage.enabled_packages(world_id).get(name)
+        try:
+            return new, self.packages.manifest(name, pinned) if pinned else {}
+        except (InstallError, ManifestError) as exc:
+            log.warning(
+                "%s moves %s away from %s, which is unusable: %s", world_id, name, pinned, exc
+            )
+            return new, {}
 
     def _to_world(self, world_id: str, name: str, old: dict[str, Any], new: dict[str, Any]) -> None:
         """A field the pinned Manifest `old` kept shared and `new` sets per world starts as a
@@ -593,15 +613,22 @@ class Connectors:
         the core's own packages (CORE_DEFAULTS, folders of `connectors/`) and the Default List
         (`default_list`): each listed package installed from git at its release tag, trusted as
         the core's own and sharing uv's and npm's caches. A listed version already installed
-        is never fetched. The first install of a package carries what V1 kept for it into its
-        shared Setup: a Setting from the app's env and a Credential from the credentials file,
-        each found by its field's `env` name, and an oauth field's V1 refresh token
-        (`_carry`). One that does not install is logged and left out; the others still are."""
+        is never fetched. A core one whose installed Manifest differs from its folder's under
+        the same version is logged, shown as the version's `problem` and left out (issue
+        366). The first install of a package carries what V1 kept for it into its shared
+        Setup: a Setting from the app's env and a Credential from the credentials file, each
+        found by its field's `env` name, and an oauth field's V1 refresh token (`_carry`).
+        One that does not install is logged and left out; the others still are."""
         for name in CORE_DEFAULTS:
             source = f"{DEFAULTS}/{name}"
             try:
                 m = read_manifest(self.packages.repo / source)
                 self._default(m["name"], m["version"], lambda s=source: self.packages.install(s))
+                if self.packages.manifest(m["name"], m["version"]) != m:  # issue 366
+                    problem = f"{source} changed its Manifest but not its version {m['version']}"
+                    log.error("the default package %s is left out: %s", m["name"], problem)
+                    self.packages.problems[(m["name"], m["version"])] = problem
+                    self.defaults.pop(m["name"], None)
             except (ManifestError, InstallError) as exc:
                 log.error("the default package %s did not install: %s", source, exc)
         try:
@@ -664,12 +691,16 @@ class Connectors:
         for key in carried.keys() - shared.keys():
             self.setups.put_value(m["name"], None, key, carried[key])
 
-    def offer_defaults(self, world_id: str) -> None:
+    def offer_defaults(self, world_id: str, recorded: Collection[tuple[str, str]] = ()) -> None:
         """Enable in the world each default package it has not been given yet, at the default
-        version; given once, the world's own choice stands, disabling it included."""
+        version; given once, the world's own choice stands, disabling it included. One it was
+        only given follows a newer default (issue 391): nothing of it saved in the world's own
+        Setup and no saved workflow version of the world recording its pin (`recorded`, the
+        package name and version pairs they record)."""
         given = self.storage.offered_defaults(world_id)
         for name, version in self.defaults.items():
             if name in given:
+                self._follow(world_id, name, version, recorded)
                 continue
             if name not in self.storage.enabled_packages(world_id):
                 try:
@@ -677,6 +708,22 @@ class Connectors:
                 except ValueError as exc:
                     log.warning("%s was not given the default package %s: %s", world_id, name, exc)
             self.storage.offer_default(world_id, name, _now())
+
+    def _follow(
+        self, world_id: str, name: str, version: str, recorded: Collection[tuple[str, str]]
+    ) -> None:
+        pinned = self.storage.enabled_packages(world_id).get(name)
+        if (
+            not pinned
+            or version_key(pinned) >= version_key(version)
+            or (name, pinned) in recorded
+            or self.setups.values(name, world_id)[1]
+        ):
+            return
+        new, old = self._manifests(world_id, name, version)
+        self._to_world(world_id, name, old, new)
+        self.storage.enable_package(world_id, name, version, _now())
+        log.info("%s follows the default %s from %s to %s", world_id, name, pinned, version)
 
     # Setup of a package a world enables (ADR 0024)
 
@@ -689,6 +736,8 @@ class Connectors:
         connector = self.find(world_id, name, {name: version} if version else None)
         if connector is None or connector.version is None:
             raise ValueError(f"this world does not enable {name}")
+        if version and connector.version != version:  # list_all fell back to the pin
+            raise ValueError(f"{name} {version} is not installed or no longer valid")
         return connector, *self.setups.values(name, world_id)
 
     def save_setup(

@@ -9,7 +9,7 @@ import pytest
 from test_enable import FIXTURES
 
 from kriflow_connectors import Connectors, FakeTransport, InstallError, Packages
-from kriflow_connectors.packages import manifest_diff
+from kriflow_connectors.packages import MANIFEST, manifest_diff
 
 
 @pytest.fixture
@@ -67,6 +67,29 @@ def test_a_switch_shows_the_manifest_diff_and_waits_for_a_new_required_field(
         connectors.pinned_by("echo", "2.0.0") == ["w1"]
         and connectors.pinned_by("echo", "1.0.0") == []
     )
+
+
+def test_a_version_gone_invalid_is_switched_away_from_and_a_recorded_one_falls_back(
+    connectors: Connectors, packages: Packages, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue 366: a pinned version whose Manifest no longer passes switches away with no diff,
+    and a workflow version recording it is checked and run against the world's pin."""
+    connectors.enable("w1", "echo", "1.0.0")
+    connectors.save_setup("w1", "echo", {"api_key": "k"}, {"region": "eu"}, "2.0.0")
+    old = packages.root / "echo/1.0.0" / MANIFEST
+    old.write_text(old.read_text() + "\nnot_a_field = 1\n")
+    assert connectors.find("w1", "echo") is None  # unusable at its pin
+    diff = connectors.switch("w1", "echo", "2.0.0")
+    assert (diff["from"], diff["required"], diff["needs"]) == ("1.0.0", [], [])
+    assert diff["params"] == {"added": [], "removed": [], "changed": []}
+    connectors.enable("w1", "echo", "2.0.0")
+    assert connectors.enabled("w1") == {"echo": "2.0.0"}
+
+    recorded = connectors.find("w1", "echo", {"echo": "1.0.0"})
+    assert recorded is not None and recorded.version == "2.0.0"
+    assert "echo 1.0.0 is unusable, so its pin 2.0.0 is used" in caplog.text
+    with pytest.raises(ValueError, match="echo 1.0.0 is not installed or no longer valid"):
+        connectors.setup_values("w1", "echo", "1.0.0")  # a switch's form never falls back
 
 
 def test_a_sign_in_that_becomes_per_world_is_copied_into_the_world_moving_its_pin(

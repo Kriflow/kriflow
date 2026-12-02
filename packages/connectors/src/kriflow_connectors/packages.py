@@ -741,6 +741,11 @@ def _caches() -> dict[str, Path]:
     return {**found, "npm_config_cache": Path(npm)}
 
 
+def version_key(version: str) -> tuple[int, ...]:
+    """A version's numbers, for ordering versions."""
+    return tuple(int(n) for n in version.split("-")[0].split("+")[0].split("."))
+
+
 class Packages:
     """Connector Packages installed for the whole install under `root` (`<data dir>/packages`),
     from a folder of this repository (`repo`), as `connectors/<name>`, or a local path."""
@@ -749,6 +754,9 @@ class Packages:
         self.root = root
         self.repo = repo
         self.sandbox = sandbox or Sandbox(root.parent)
+        self.problems: dict[tuple[str, str], str] = {}
+        """A problem found with an installed version whose Manifest passes, by name and
+        version, shown as its `problem` (a default changed under an unchanged version)."""
 
     def source(self, name: str, version: str) -> str:
         """Where an installed version came from: a folder, or `local` for one Kriflow wrote."""
@@ -783,6 +791,7 @@ class Packages:
             m["about"],
             "installed",
             **record,
+            problem=self.problems.get((name, version)),
             icon=m.get("icon"),
         )
 
@@ -879,11 +888,7 @@ class Packages:
     def _newest(self, name: str) -> str | None:
         """The highest version of `name` installed and valid, which an install upgrades from."""
         versions = [p.version for p in self.list() if p.name == name and p.state == "installed"]
-
-        def key(v: str) -> tuple[int, ...]:
-            return tuple(int(n) for n in v.split("-")[0].split("+")[0].split("."))
-
-        return max(versions, key=key, default=None)
+        return max(versions, key=version_key, default=None)
 
     def review(
         self, source: str, ref: str | None = None, subfolder: str | None = None
