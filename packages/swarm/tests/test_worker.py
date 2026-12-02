@@ -364,12 +364,26 @@ def test_a_worker_that_stops_with_tasks_left_fails_the_stage_unjudged(
     board: SqliteStorage, tmp_path: Path
 ) -> None:
     _seed(board)
-    script = Script([GRAPH, CLAIM, FINISH, Call(tool_id("add_task"), {"title": "Rank the ideas"})])
+    added = Call(tool_id("add_task"), {"title": "Rank the ideas"})
+    script = Script([GRAPH, CLAIM, FINISH, added], [])  # sent back once, it closes nothing
     with pytest.raises(StageError, match=r"stopped with 1 task\(s\) not done: Rank the ideas"):
         _run(_swarm(board, tmp_path, script), tmp_path)
     added = board.list_tasks(S)[-1]
     assert added.added_by == WORKER and added.status == "open"
     assert [a.name for a in board.list_agents(R)] == [WORKER]
+
+
+def test_a_worker_that_closes_a_task_and_stops_with_the_next_ready_is_sent_back(
+    board: SqliteStorage, tmp_path: Path
+) -> None:
+    """Seat on Mars revise, 2026-12-02: the worker did both tasks' work under the first, closed
+    it and stopped. It is sent back to the board, claims the second and the stage is judged."""
+    _seed(board, "Reuse check")
+    _seed(board, "Write episode.json")
+    script = Script([GRAPH, CLAIM, FINISH], [CLAIM, FINISH], PASS)
+    _run(_swarm(board, tmp_path, script), tmp_path)
+    assert [t.status for t in board.list_tasks(S)] == ["done", "done"]
+    assert len(script.sessions) == 3  # the worker, the worker sent back, the judge
 
 
 def test_an_unknown_output_type_fails_the_stage(board: SqliteStorage, tmp_path: Path) -> None:
