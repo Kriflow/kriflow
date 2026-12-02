@@ -317,6 +317,36 @@ def test_a_private_upload_with_no_gate_runs_and_posts(
     assert (name, tool, args["fields"]["visibility"]) == ("fake_publish", "publish", "private")
 
 
+def test_a_follow_up_and_its_failure_land_in_the_record_and_a_missing_permission_in_needs_you(
+    running: TestClient, transport: FakeTransport, tmp_path: Path
+) -> None:
+    """Issue 516: the connector's follow-up on each post, its id or why it failed, is kept; one
+    the sign-in lacks a permission for asks, on the Needs-you page, to sign in again."""
+    sign_in_fake_publish(tmp_path)
+    world, workflow = setup(running, weekly())
+    run = at_gate(running, tmp_path, world, workflow)
+    why = "the comment was not posted: the sign-in lacks a permission; sign in to it again"
+    transport.outputs["publish"] = [
+        {
+            "links": {"a": "https://a.example/1", "b": "https://b.example/2"},
+            "comments": {"a": "c1"},
+            "comment_failed": {"b": why},
+        }
+    ]
+    assert not [n for n in running.get("/api/notices").json() if n["kind"] == "sign_in"]
+    assert running.post(f"/api/runs/{run['id']}/decision", json={}).status_code == 200
+    until(lambda: running.get(f"/api/runs/{run['id']}").json()["status"] == "done")
+
+    (record,) = (tmp_path / "worlds" / world / "runs" / run["id"]).glob("*/artifacts/publish.md")
+    text = record.read_text()
+    assert 'comments: {"a": "c1"}\n' in text
+    assert f'comment_failed: {{"b": "{why}"}}\n' in text
+    assert f"- a comment: c1\n- b comment failed: {why}\n" in text
+    (notice,) = [n for n in running.get("/api/notices").json() if n["kind"] == "sign_in"]
+    assert notice["world_id"] == world
+    assert notice["text"] == f"Sign in to Fake Publish again: the last post went out, but b: {why}"
+
+
 def test_a_run_keeps_the_version_it_was_saved_with_when_a_later_one_turned_publish(
     running: TestClient, transport: FakeTransport
 ) -> None:

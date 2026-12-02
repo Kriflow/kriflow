@@ -9,7 +9,11 @@ and `input_path`/`input_paths`, posts exactly those values, and answers `url` or
 (platform to URL), and optionally `id`, `status` (published, scheduled), `failed` (platform to
 error; a post with failures and no links fails the stage), `public` (true when it went out for
 everyone to see, now or at its time; false when the platform keeps it from them, as a draft or a
-private or unlisted video) and `scheduled_for` (the ISO 8601 time a scheduled post goes live).
+private or unlisted video), `scheduled_for` (the ISO 8601 time a scheduled post goes live), and
+the results of a follow-up it makes on each post once it is up, which never fails the post:
+`comments` (platform to the follow-up's id) and `comment_failed` (platform to why it failed; a
+reason that asks to sign in again, or holds `auth_failed`, is a sign-in lacking a permission,
+which the Needs-you page names, see `signs_in_again`).
 It may answer a long job instead (`job_id` and `poll`), whose last answer carries the same. The
 core shows the fields at the gate, lets the person edit the editable ones, refuses to go on while
 there are problems, and records the values confirmed. Every publish connector is a Connector Package
@@ -36,6 +40,7 @@ could not read and how to fix it.
 Core decides on the booleans alone; the words stay the connector's.
 """
 
+import re
 from typing import Any
 
 
@@ -65,13 +70,11 @@ def result(connector: str, response: dict[str, Any]) -> dict[str, Any]:
     to URL), `id` (the post or scheduler job), `failed` (platform to error), `public` and
     `scheduled_for` (None when the connector does not say), `already_posted` (an earlier try
     made the post; nothing new went out) and `recorded_by` (`person` when someone answered the
-    "Did this post go out?" gate with the links)."""
-    links = response.get("links")
-    links = {str(k): str(v) for k, v in links.items()} if isinstance(links, dict) else {}
+    "Did this post go out?" gate with the links), `comments` and `comment_failed` (a follow-up's
+    id or why it failed, by platform)."""
+    links = _by_platform(response.get("links"))
     if response.get("url"):
         links.setdefault(connector, str(response["url"]))
-    failed = response.get("failed")
-    failed = {str(k): str(v) for k, v in failed.items()} if isinstance(failed, dict) else {}
     status = "scheduled" if response.get("status") == "scheduled" else "published"
     public, when, by = (
         response.get("public"),
@@ -82,12 +85,24 @@ def result(connector: str, response: dict[str, Any]) -> dict[str, Any]:
         "status": status,
         "links": links,
         "id": response.get("id"),
-        "failed": failed,
+        "failed": _by_platform(response.get("failed")),
         "public": public if isinstance(public, bool) else None,
         "scheduled_for": when if isinstance(when, str) and when else None,
         "already_posted": response.get("already_posted") is True,
         "recorded_by": by if isinstance(by, str) else None,
+        "comments": _by_platform(response.get("comments")),
+        "comment_failed": _by_platform(response.get("comment_failed")),
     }
+
+
+def _by_platform(value: Any) -> dict[str, str]:
+    return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
+
+
+def signs_in_again(reason: str) -> bool:
+    """A follow-up failed because the sign-in lacks a permission: its reason asks to sign in
+    again, or holds `auth_failed` as a refused tool call does (oauth.is_auth_failure)."""
+    return re.search(r"\bauth_failed\b|\bsign in\b[^.;]*\bagain\b", reason, re.I) is not None
 
 
 def _text(value: Any) -> str:
@@ -109,6 +124,8 @@ def markdown(connector: str, fields: list[dict[str, Any]], out: dict[str, Any]) 
     else:
         landed = [f"- no link yet: {connector} job {out['id']} is {out['status']}"]
     landed += [f"- {p} failed: {error}" for p, error in out["failed"].items()]
+    landed += [f"- {p} comment: {id_}" for p, id_ in out["comments"].items()]
+    landed += [f"- {p} comment failed: {why}" for p, why in out["comment_failed"].items()]
     if out.get("already_posted"):
         landed.append("- found the post an earlier try made; nothing new went out")
     if out.get("recorded_by") == "person":
