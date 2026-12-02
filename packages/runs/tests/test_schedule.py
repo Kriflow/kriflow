@@ -3,13 +3,17 @@
 import logging
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from sqlalchemy.exc import OperationalError
 
-from kriflow_runs import Pinned, Runner, SqliteStorage, StageDef
+from kriflow_kernel import new_id
+from kriflow_runs import Pinned, Run, Runner, SqliteStorage, StageDef
 from kriflow_runs.control import SCHEDULED_WORKFLOW
+from kriflow_runs.machine import RunState, RunStatus
+from kriflow_runs.runner import _current, _start_tick
 from runs_fakes import FakeConnector, FakeNotifier, wait_for
 
 PICK = StageDef("pick", "gate", {"ask": "Pick one.", "kind": "pick"})
@@ -113,14 +117,52 @@ def test_a_busy_database_fails_the_schedule_instead_of_deferring_it(
 def test_skip_when_live_skips_and_logs_ticks_while_a_run_is_live(
     runner: Runner, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A tick is skipped while a run of the workflow works; once that run waits at its gate for a
+    person, ticks start runs again (issue 622, ADR 0037)."""
     caplog.set_level(logging.INFO, logger="kriflow_runs.runner")
+    first = _run("running")
     runner.schedule("wf_live", EVERY_SECOND)
-    wait_for(lambda: len(runner.list_all("world_1")) == 1, 30)
-    first = runner.list_all("world_1")[0]
-    wait_for(lambda: caplog.text.count("skipped: a run of it is live") >= 2, 30)
-    assert [r.id for r in runner.list_all("world_1")] == [first.id]
+    wait_for(lambda: caplog.text.count("skipped: a run of it is working") >= 2, 30)
+    assert [r.id for r in runner.list_all("world_1")] == [first]
 
-    wait_for(lambda: getattr(runner.get(first.id), "status", None) == "waiting_gate", 30)
-    runner.decide(first.id, choice="idea 2")
-    wait_for(lambda: len(runner.list_all("world_1")) >= 2, 30)  # ended, so the next tick runs
+    runner.storage.save_state(first, RunState("waiting_gate", ("waiting",)))
+    wait_for(lambda: len(runner.list_all("world_1")) >= 2, 30)
     runner.schedule("wf_live", None)
+
+
+def test_a_run_waiting_at_a_gate_while_a_run_below_it_works_skips_the_tick(
+    runner: Runner,
+) -> None:
+    """A parent at its gate whose child still works counts as working: its family is."""
+    parent = _run("waiting_gate")
+    child = _run("running", workflow_id="wf_child", parent=parent)
+    assert _start_tick("wf_live", "t1") is None
+    runner.storage.save_state(child, RunState("waiting_gate", ("waiting",)))
+    assert _start_tick("wf_live", "t2") is not None
+
+
+def test_a_parent_whose_children_all_wait_at_gates_lets_the_tick_start(runner: Runner) -> None:
+    """A parent on its workflow stage runs only to wait on its children: when every live child
+    waits for a person, the family does, as a daily pilot's does."""
+    parent = _run("running")
+    child = _run("running", workflow_id="wf_child", parent=parent)
+    _run("done", workflow_id="wf_child", parent=parent)
+    assert _start_tick("wf_live", "t1") is None
+    runner.storage.save_state(child, RunState("waiting_gate", ("waiting",)))
+    assert _start_tick("wf_live", "t2") is not None
+
+
+def test_a_paused_run_still_holds_the_tick_back(runner: Runner) -> None:
+    _run("paused")
+    assert _start_tick("wf_live", "t1") is None
+
+
+def _run(status: RunStatus, workflow_id: str = "wf_live", parent: str | None = None) -> str:
+    now = datetime.now(UTC).isoformat()
+    run = Run(
+        new_id("run"), "world_1", workflow_id, 2, "Weekly short", "queued", now, now, [],
+        parent_run_id=parent,
+    )  # fmt: skip
+    run_id = _current().storage.add_run(run, [PICK]).id
+    _current().storage.save_state(run_id, RunState(status, ("pending",)))
+    return run_id

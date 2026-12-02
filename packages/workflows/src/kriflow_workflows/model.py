@@ -129,7 +129,8 @@ class WorkflowModel:
     budget_warn_usd: float | None = None
     """Spend at which `budget.warning` fires, below `budget_usd`; 80 percent of it when left out."""
     skip_when_live: bool = False
-    """A schedule tick is skipped, and logged, while a run of the workflow is live."""
+    """A schedule tick is skipped, and logged, while a run of the workflow works; one waiting
+    for a person at a gate does not hold the next tick back (ADR 0037)."""
 
 
 @dataclass(frozen=True)
