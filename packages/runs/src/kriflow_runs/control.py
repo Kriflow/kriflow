@@ -178,10 +178,20 @@ def stage_folder(data_dir: Path, run: Run, index: int) -> Path:
     return run_folder(data_dir, run) / run.stages[index].id
 
 
-def copy_run_files(data_dir: Path, source: Run, run: Run, index: int) -> None:
+# ponytail: files over this size are left as copied (renders, audio); text that names a run
+# folder is far smaller. Raise it if a large text file ever needs its paths moved.
+REWRITE_BYTES = 4 * 1024 * 1024
+
+
+def copy_run_files(
+    data_dir: Path, source: Run, run: Run, index: int, older: tuple[Run, ...] = ()
+) -> None:
     """Copy the source run's folder into its fork's, leaving out the folders of the stages at
     or past `index`. Each copied stage folder (its notes, artifacts and decision) is renamed to
-    the fork's stage id so it reads back under it (files are memory, ADR 0001)."""
+    the fork's stage id so it reads back under it (files are memory, ADR 0001). A copied file
+    that names the source run's folder, or one of the runs `older` it was forked from, by its
+    ids (an absolute path an agent wrote) is rewritten to name the fork's own: a stage that
+    reads only its own run's folder (a connector's sandbox) finds it there."""
     src, dst = run_folder(data_dir, source), run_folder(data_dir, run)
     if not src.is_dir():
         return
@@ -196,6 +206,20 @@ def copy_run_files(data_dir: Path, source: Run, run: Run, index: int) -> None:
             shutil.copytree(child, target, dirs_exist_ok=True)
         else:
             shutil.copyfile(child, target)
+    ids: dict[bytes, bytes] = {}
+    for line in (source, *older):
+        ids[line.id.encode()] = run.id.encode()
+        for old, new in zip(line.stages, run.stages, strict=False):
+            ids[old.id.encode()] = new.id.encode()
+    for file in dst.rglob("*"):
+        if not file.is_file() or file.is_symlink() or file.stat().st_size > REWRITE_BYTES:
+            continue
+        data = file.read_bytes()
+        moved = data
+        for old, new in ids.items():
+            moved = moved.replace(old, new)
+        if moved != data:
+            file.write_bytes(moved)
 
 
 def with_sidecar(path: Path) -> list[Path]:
@@ -337,9 +361,23 @@ class RunControl:
         if source.workflow_id is not None and self.pin is not None:
             self.pin(source.workflow_id, source.workflow_version)  # today's check, or raises
         run = self.storage.fork(self._new_fork(source), source, index)
-        copy_run_files(self.data_dir, source, run, index)
+        copy_run_files(self.data_dir, source, run, index, self._older(source))
         self._enqueue(run)
         return run
+
+    def _older(self, run: Run) -> tuple[Run, ...]:
+        """The runs `run` was forked from, nearest first."""
+        line: list[Run] = []
+        seen = {run.id}
+        at = run.forked_from
+        while at is not None and at.id not in seen:
+            seen.add(at.id)
+            older = self.storage.get_run(at.id)
+            if older is None:
+                break
+            line.append(older)
+            at = older.forked_from
+        return tuple(line)
 
     def review_items(
         self,
@@ -471,7 +509,7 @@ class RunControl:
                 raise Illegal(moved(self._any(source.id), source.revision))
         else:
             child = self.storage.fork(fork, source, at, stages)
-        copy_run_files(self.data_dir, source, child, at)
+        copy_run_files(self.data_dir, source, child, at, self._older(source))
         self.storage.set_item(run.id, index, visit, key, "running", child.id, retried=retried)
         query = self.storage.stage_def(run.id, index)[1].config.get("from_list") or {}
         if item.entry is not None and query and self.lists is not None:
@@ -1078,7 +1116,7 @@ class RunControl:
         saved = self.storage.fork_change(fork, source, index, stages, change)
         if saved is None:
             raise Illegal(moved(self._any(source.id), change.revision - 1))
-        copy_run_files(self.data_dir, source, saved, index)
+        copy_run_files(self.data_dir, source, saved, index, self._older(source))
         if change.kind == "artifact_edit":  # the Fork's copy of the file gets the new text
             path = stage_folder(self.data_dir, saved, change.stage_index) / "artifacts"
             (path / change.payload["path"]).write_text(change.payload["text"])
