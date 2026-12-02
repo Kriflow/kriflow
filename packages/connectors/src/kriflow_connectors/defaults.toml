@@ -6,8 +6,8 @@
 # here: it stays a folder of the core (connectors/python_script) and installs from it.
 git = "https://github.com/Kriflow/packages.git"
 packages = [
-  { name = "blender_build", ref = "blender_build-v1.1.3" },
-  { name = "blender_render", ref = "blender_render-v1.0.8" },
+  { name = "blender_build", ref = "blender_build-v1.1.4" },
+  { name = "blender_render", ref = "blender_render-v1.1.0" },
   { name = "hyperframes_build", ref = "hyperframes_build-v1.0.3" },
   { name = "hyperframes_render", ref = "hyperframes_render-v1.0.3" },
   { name = "meta", ref = "meta-v1.3.1" },

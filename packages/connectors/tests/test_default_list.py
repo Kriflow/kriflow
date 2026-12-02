@@ -143,8 +143,8 @@ def test_the_shipped_list_pins_each_default_package_at_its_release_tag() -> None
     assert shipped["git"] == "https://github.com/Kriflow/packages.git"
     pins = {p["name"]: p["ref"] for p in shipped["packages"]}
     assert pins == {
-        "blender_build": "blender_build-v1.1.3",
-        "blender_render": "blender_render-v1.0.8",
+        "blender_build": "blender_build-v1.1.4",
+        "blender_render": "blender_render-v1.1.0",
         "hyperframes_build": "hyperframes_build-v1.0.3",
         "hyperframes_render": "hyperframes_render-v1.0.3",
         "meta": "meta-v1.3.1",
