@@ -709,11 +709,30 @@ class Swarm:
         workers, each in its own thread over the shared whiteboard. Workers that stop early fail
         the stage: the judge only ever sees a worked-out board."""
         board = self.board
-        tasks = board.list_tasks(at.stage_id)
-        if all(t.status == "done" for t in tasks):
-            return
-        done = {t.id for t in tasks if t.status == "done"}
-        ready = [t for t in tasks if t.status == "open" and all(d in done for d in t.depends_on)]
+        done_before, workers = -1, at.workers[:1]
+        while True:
+            tasks = board.list_tasks(at.stage_id)
+            done = {t.id for t in tasks if t.status == "done"}
+            if len(done) == len(tasks):
+                return
+            ready = [
+                t for t in tasks if t.status == "open" and all(d in done for d in t.depends_on)
+            ]
+            # A worker that closed a task and then stopped, with the next one ready, is sent
+            # back to the board: every pass must close a task, so this ends.
+            if done_before >= 0 and (not ready or len(done) <= done_before):
+                break
+            done_before = len(done)
+            workers = self._work_pass(at, ready)
+        left = [t.title for t in board.list_tasks(at.stage_id) if t.status != "done"]
+        if left:
+            names = ", ".join(w.name for w in workers)
+            raise StageError(
+                f"{names} stopped with {len(left)} task(s) not done: {'; '.join(left)}"
+            )
+
+    def _work_pass(self, at: "_At", ready: list[Any]) -> list[CastEntry]:
+        """One worker per ready task, up to the cast's workers, each in its own thread."""
         workers = at.workers[: max(1, len(ready))]
         failures: list[Exception] = []
 
@@ -731,12 +750,7 @@ class Swarm:
         # The Budget stopping an agent is not a failure: the stage waits for money (Stopped).
         for exc in [*(e for e in failures if isinstance(e, Stopped)), *failures]:
             raise exc
-        left = [t.title for t in board.list_tasks(at.stage_id) if t.status != "done"]
-        if left:
-            names = ", ".join(w.name for w in workers)
-            raise StageError(
-                f"{names} stopped with {len(left)} task(s) not done: {'; '.join(left)}"
-            )
+        return workers
 
     def _worker(self, at: "_At", entry: CastEntry) -> None:
         stage_tools = [str(t) for t in at.config.get("tools") or []]
