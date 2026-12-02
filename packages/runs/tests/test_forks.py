@@ -75,6 +75,25 @@ def test_a_fork_copies_the_stages_before_the_chosen_one_and_runs_on_from_there(
     assert [r.id for r in runner.list_all("world_a")] == [fork.id, source.id]
 
 
+def test_a_copied_file_naming_an_older_run_folder_names_the_forks_own(
+    runner: Runner, tmp_path: Path
+) -> None:
+    """Seat on Mars, 2026-12-02: episode.json held the source run's narration path, and the
+    Fork's sandboxed post_files could not read it. A Fork of a Fork moves both runs' paths."""
+    source = finished_short(runner, tmp_path)
+    first = f"{run_folder(tmp_path, source)}/{source.stages[0].id}/artifacts/ideas.md"
+    episode = run_folder(tmp_path, source) / source.stages[0].id / "artifacts" / "episode.json"
+    episode.write_text(f'{{"words": "{first}"}}')
+    fork = runner.fork(source.id, 2)
+    again = runner.fork(fork.id, 2)
+    for run in (fork, again):
+        copied = run_folder(tmp_path, run) / run.stages[0].id / "artifacts" / "episode.json"
+        own = f"{run_folder(tmp_path, run)}/{run.stages[0].id}/artifacts/ideas.md"
+        assert copied.read_text() == f'{{"words": "{own}"}}'
+        assert Path(own).is_file()
+    assert episode.read_text() == f'{{"words": "{first}"}}', "the source keeps its own"
+
+
 def test_a_fork_after_a_gate_keeps_its_decision(
     runner: Runner, connector: FakeConnector, tmp_path: Path
 ) -> None:
@@ -84,7 +103,13 @@ def test_a_fork_after_a_gate_keeps_its_decision(
     assert (decision.stage_name, decision.choice) == ("pick", "idea 1")
     assert decision.id != source.decisions[0].id
     assert Path(decision.path) == run_folder(tmp_path, fork) / fork.stages[1].id / "decision.md"
-    assert Path(decision.path).read_text() == Path(source.decisions[0].path).read_text()
+    text = Path(source.decisions[0].path).read_text()
+    for old, new in [
+        (source.id, fork.id),
+        *zip([s.id for s in source.stages], [s.id for s in fork.stages], strict=True),
+    ]:
+        text = text.replace(old, new)
+    assert Path(decision.path).read_text() == text, "the copy names the fork's run"
     # The chosen artifact was copied too, so the record names the fork's own copy.
     assert decision.artifact == f"runs/{fork.id}/{fork.stages[0].id}/artifacts/ideas.md"
     assert (tmp_path / "worlds" / fork.world_id / str(decision.artifact)).is_file()
