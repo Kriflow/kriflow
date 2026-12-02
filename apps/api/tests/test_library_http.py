@@ -436,7 +436,9 @@ def test_a_template_name_already_there_is_refused_unless_replace_is_asked(
     folder = tmp_path / "worlds" / world / "assets/kit_templates"
     assert (folder / "cats/src/index.ts").read_text() == "export const cat = 1;"
     assert not (folder / "cats/public").exists()  # replaced, not merged
-    assert sorted(p.name for p in folder.iterdir()) == ["cats"]
+    # each upload's prepare job writes its record beside the Template; let them land first
+    until(lambda: client.get(f"/api/worlds/{world}/templates").json()[0]["prepare"] == "ready")
+    until(lambda: sorted(p.name for p in folder.iterdir()) == ["cats"])
 
 
 NAMES_KIDS = """name: Kids short

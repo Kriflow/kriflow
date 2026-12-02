@@ -197,7 +197,10 @@ def prepare_later(prepare: Prepare, package: Connector, folder: Path, added: str
             # file sits beside the Template, not in it, where its fingerprint would count it.
             temp = folder.with_name(f".{folder.name}{build_session.RECORD}.tmp")
             temp.write_text(json.dumps(meta | said))
-            temp.replace(folder / build_session.RECORD)
+            try:
+                temp.replace(folder / build_session.RECORD)
+            except OSError:  # replaced or deleted meanwhile: leave no temp file behind
+                temp.unlink(missing_ok=True)
 
     threading.Thread(target=job, daemon=True).start()
 
