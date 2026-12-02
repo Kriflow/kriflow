@@ -932,7 +932,8 @@ def create_app(
             started["fixed"] = True
             mark.write_text(json.dumps(started))
             render()
-        if runner.storage.stop_of(run.id) == "pause":  # sent during the render, which ran on
+        # sent during the render, which ran on; a `from` stage has no builder to say it (#661)
+        if runner.storage.stop_of(run.id) == "pause" and not taken:
             said = (
                 "The run was paused during the render, so it pauses now that the render is done."
                 " On resume it goes on from the next stage; the build and the render do not run"
