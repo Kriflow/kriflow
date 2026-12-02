@@ -585,6 +585,45 @@ def test_a_preview_build_is_approved_at_a_gate_then_a_later_stage_renders_the_sa
     assert (folder / render_id / "artifacts/video.mp4").is_file()
 
 
+def test_a_pause_during_a_from_stages_render_lands_after_it_and_keeps_the_render(
+    tmp_path: Path, transport: Rendering, opened: list[TestClient]
+) -> None:
+    """Issue 661: a `from` stage runs no session, so it has no builder to log to; a pause during
+    its render pauses the run after the render, which is kept, and resume goes on."""
+    after = (
+        "  - gate: approve motion\n    ask: Approve the motion?\n"
+        "  - connector: render\n    calls: sketch\n    output: video.mp4\n"
+        "    params: {from: video}\n"
+        "  - gate: review\n    ask: Good?\n"
+    )
+    script = Script([Say("v1")])
+    client, run = build_run(
+        tmp_path, SdkRuntime(transport=script.transport), "{}", opened, transport,
+        inputs="input: script.md\n    output: preview.mp4", after=after,
+    )  # fmt: skip
+    assert run["status"] == "waiting_gate", [s.get("error") for s in run["stages"]]
+    transport.outputs["finish"] = [lambda a: {"job_id": a["output_path"], "poll": "finish_status"}]
+    running: list[Any] = [{"status": "running", "progress": 0.5}] * 20
+    transport.outputs["finish_status"] = [*running, {"status": "done"}]
+    assert client.post(f"/api/runs/{run['id']}/decision", json={}).status_code == 200
+    render_id = run["stages"][3]["id"]
+    deadline = time.monotonic() + 30
+    while client.get(f"/api/stages/{render_id}/call").status_code != 200:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert client.post(f"/api/runs/{run['id']}/pause").status_code == 200
+    run = until(client, run["id"], lambda r: r["status"] in ("paused", "failed"))
+    assert run["status"] == "paused", [s.get("error") for s in run["stages"]]
+    assert run["stages"][3]["status"] == "done", run["stages"][3]
+    folder = tmp_path / "data/worlds" / run["world_id"] / "runs" / run["id"]
+    assert (folder / render_id / "artifacts/video.mp4").is_file()
+
+    assert client.post(f"/api/runs/{run['id']}/resume").status_code == 200
+    run = settled(client, run["id"])
+    assert run["status"] == "waiting_gate" and run["stages"][4]["status"] == "waiting", run
+    assert len(script.sessions) == 1
+
+
 def test_a_build_from_a_stage_that_left_no_build_fails_saying_so(
     tmp_path: Path, transport: Rendering, opened: list[TestClient]
 ) -> None:
