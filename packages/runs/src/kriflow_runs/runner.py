@@ -143,6 +143,10 @@ _runner: "Runner | None" = None
 _waiting: set[str] = set()
 _waiting_lock = threading.Lock()
 _stopping = threading.Event()
+# Runs whose workflow thread is in `execute_run`: shutdown waits for them before DBOS goes, and
+# `_launch` counts launches, so a thread that outlives its launch knows it (kriflow#659).
+_live: set[str] = set()
+_launch = 0
 # The Drain (Safe Deploys): while `_draining` is set no stage starts; each waits, parked, and a
 # shutdown leaves it PENDING for the next launch. `_at_work` is every stage executing in this
 # process, by (run, index), with when it started: what a drain waits for. The database cannot
@@ -275,8 +279,9 @@ class Runner(RunControl):
         """Start DBOS. Recovers runs interrupted by a crash or a deploy, whatever application
         version they started under, re-enqueues queued ones and ends as stuck any live run no
         workflow will read (ADR 0034)."""
-        global _runner
+        global _runner, _launch
         _runner = self
+        _launch += 1
         _stopping.clear()
         _draining.clear()  # a new process always serves
         config: DBOSConfig = {
@@ -382,9 +387,10 @@ class Runner(RunControl):
         while time.monotonic() < deadline:
             with _waiting_lock:
                 waiting = list(_waiting)
+                live = bool(_live)  # one on its way to its wait sees _stopping there
             with _work_lock:
                 parked = bool(_parked)  # gone once they see _stopping, before a relaunch serves
-            if not waiting and not parked:
+            if not waiting and not parked and not live:
                 break
             for run_id in waiting:
                 try:
@@ -621,11 +627,21 @@ def _working(runner: "Runner", run_id: str) -> bool:
 
 @DBOS.workflow(name="swarmify.run")
 def execute_run(run_id: str) -> str:
+    launch = _launch
+    with _waiting_lock:
+        _live.add(run_id)
     try:
         return _go(run_id)
     except Exception as exc:
+        if _stopping.is_set() or launch != _launch:
+            # Its launch is over (DBOS destroyed, or not yet launched again): a shutdown, not
+            # the run's failure. Left PENDING, the next launch recovers it (kriflow#659).
+            raise _Shutdown(run_id) from exc
         _died(run_id, exc)
         raise
+    finally:
+        with _waiting_lock:
+            _live.discard(run_id)
 
 
 def _died(run_id: str, exc: Exception) -> None:
