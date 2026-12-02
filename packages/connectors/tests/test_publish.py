@@ -299,9 +299,37 @@ def test_a_worlds_publish_connector_previews_and_publishes_through_its_own_tools
         "scheduled_for": "2099-01-01T09:00:00Z",
         "already_posted": False,
         "recorded_by": None,
+        "comments": {},
+        "comment_failed": {},
     }
     unsaid = publish.result("webhook", {"url": "u", "public": "yes", "scheduled_for": 5})
     assert (unsaid["public"], unsaid["scheduled_for"]) == (None, None)
+
+
+def test_a_follow_up_on_the_post_is_kept_and_shown_where_it_landed() -> None:
+    """Issue 516: a connector's follow-up on each post (its id, or why it failed) reaches the
+    record, whatever the follow-up is; a reason asking to sign in again is a sign-in lacking a
+    permission."""
+    why = "the comment was not posted (scope); sign in to YouTube again on the Connectors page"
+    answer = {
+        "url": "https://youtu.be/v1",
+        "comments": {"youtube": "cmt1", "facebook": 7},
+        "comment_failed": {"instagram": why},
+    }
+    out = publish.result("youtube", answer)
+    assert (out["comments"], out["comment_failed"]) == (
+        {"youtube": "cmt1", "facebook": "7"},
+        {"instagram": why},
+    )
+    landed = publish.markdown("youtube", [], out).split("Where it landed:\n\n")[1]
+    assert landed == (
+        "- youtube: https://youtu.be/v1\n- youtube comment: cmt1\n- facebook comment: 7\n"
+        f"- instagram comment failed: {why}\n"
+    )
+    assert publish.signs_in_again(why)
+    assert publish.signs_in_again("auth_failed: the token lacks a scope")
+    assert not publish.signs_in_again("posting the comment failed (403): Comments are disabled")
+    assert publish.result("youtube", {"url": "u", "comments": ["c"]})["comments"] == {}
 
 
 def test_a_publish_long_job_is_polled_like_any_and_its_last_answer_is_what_was_posted(

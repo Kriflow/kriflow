@@ -1030,7 +1030,11 @@ def create_app(
                 # (every param its connector's `private_when` names), not a connector default
                 **{k: out[k] for k in ("public", "scheduled_for") if out[k] is not None},
                 "visibility_said": all(k in config["params"] for k in private_when),
-                **{k: out[k] for k in ("already_posted", "recorded_by") if out[k]},
+                **{
+                    k: out[k]
+                    for k in ("already_posted", "recorded_by", "comments", "comment_failed")
+                    if out[k]
+                },
             },
         )
         try:  # the post is out, a private upload too (issue 656): a failure here must not

@@ -24,6 +24,7 @@ from kriflow_connectors import (
     VISIBLE,
     ConnectorError,
     Connectors,
+    publish,
     setup,
 )
 from kriflow_memory import Memory
@@ -188,6 +189,31 @@ def hidden_posts(
     return out
 
 
+def follow_up_sign_ins(
+    records: Iterable[tuple[str, Mapping[str, Any]]], labels: Mapping[str, str]
+) -> list[tuple[str, str]]:
+    """(connector, why) for each connector whose latest post's follow-up failed because its
+    sign-in lacks a permission (publish.signs_in_again); the post itself stands. The words are
+    the connector's."""
+    latest: dict[str, Mapping[str, Any]] = {}
+    for _, f in sorted(records, key=lambda r: str(r[1].get("created") or "")):
+        latest[str(f.get("connector"))] = f
+    # ponytail: clears once a later post's follow-up works, not on the sign-in itself
+    out = []
+    for name, f in latest.items():
+        failed = f.get("comment_failed")
+        whys = [
+            f"{p}: {why}"
+            for p, why in (failed.items() if isinstance(failed, Mapping) else [])
+            if publish.signs_in_again(str(why))
+        ]
+        if whys:
+            label = labels.get(name) or name
+            text = f"Sign in to {label} again: the last post went out, but " + "; ".join(whys)
+            out.append((name, text))
+    return out
+
+
 def notice_source(
     worlds: Worlds,
     memory: Memory,
@@ -200,11 +226,12 @@ def notice_source(
     feeds: Callable[[], list[Notice]] = lambda: [],
 ) -> Callable[[], list[Notice]]:
     """What the Needs-you page lists beside the gates: an account whose sign-in the provider
-    refused (an expired refresh token, say), what a connector could not read on the last
-    upkeep, a post still hidden a day after it went out, and a run whose agents have waited
-    for the network over NOTICE_AFTER, and a World List with Entries in a status it declared
-    for review, and what a package's Review Feed says waits on the operator (`feeds`). Web Push
-    sends the same list as it changes, the feeds' by item instead (review_feeds.py)."""
+    refused (an expired refresh token, say) or lacks a permission a post's follow-up needed,
+    what a connector could not read on the last upkeep, a post still hidden a day after it went
+    out, and a run whose agents have waited for the network over NOTICE_AFTER, and a World
+    List with Entries in a status it declared for review, and what a package's Review Feed says
+    waits on the operator (`feeds`). Web Push sends the same list as it changes, the feeds' by
+    item instead (review_feeds.py)."""
 
     def notices() -> list[Notice]:
         out: list[Notice] = []
@@ -234,6 +261,9 @@ def notice_source(
                 )
                 out.append(Notice(kind="sign_in", text=text, world_id=world.id))
             records = memory.publish_records(world.id)
+            for name, text in follow_up_sign_ins(records, labels):
+                if (name, None) not in signed_out and (name, world.id) not in signed_out:
+                    out.append(Notice(kind="sign_in", text=text, world_id=world.id))
             for run, text in hidden_posts(records, run_status, clock(), labels):
                 out.append(Notice(kind="visibility", text=text, world_id=world.id, run_id=run))
             for declared, n in lists.waiting(world.id) if lists else []:

@@ -400,6 +400,11 @@ function PublishPanel({ made, call, connectors }: { made: ArtifactFile[]; call: 
   const outcome = outcomeOf(f);
   const links = Object.values((f.links as Record<string, string> | undefined) ?? {});
   const where = labelOf(connectors, String(f.connector ?? call?.connector ?? ""));
+  // The connector's follow-up on each post (#516): its id, or why it failed.
+  const followUps = [
+    ...Object.entries((f.comments as Record<string, string> | undefined) ?? {}),
+    ...Object.entries((f.comment_failed as Record<string, string> | undefined) ?? {}).map(([p, why]) => [p, `Failed: ${why}`]),
+  ];
   // What went out, as its connector described it; a post from before #127 kept fixed fields.
   const sent: components["schemas"]["PublishField"][] = Array.isArray(f.sent)
     ? (f.sent as components["schemas"]["PublishField"][])
@@ -419,6 +424,12 @@ function PublishPanel({ made, call, connectors }: { made: ArtifactFile[]; call: 
             <dd>
               <PublishValue value={s.value} hint={s.hint} />
             </dd>
+          </div>
+        ))}
+        {followUps.map(([p, said]) => (
+          <div key={p} className="publish-field">
+            <dt>Comment on {p}</dt>
+            <dd>{said}</dd>
           </div>
         ))}
         {outcome && (
