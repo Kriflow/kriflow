@@ -196,8 +196,47 @@ def test_a_tool_server_lent_to_a_stage_gets_its_resources_and_its_run(
     assert (env["SWARMIFY_RUN_ID"], env["SWARMIFY_RUN_ROOT"]) == ("run_1", "run_top")
     assert env["SWARMIFY_STAGE_ID"] == "s_swarm"
     # the path only: a swarm stage's tool server without its login is not confined to the stage,
-    # and neither reads nor writes its folder
+    # and reads its folder (its run's) but never writes it
     assert env["SWARMIFY_STAGE_DIR"] == str(real.data_dir / "worlds/w1/runs/run_1/s_swarm")
     folder = Path(env["SWARMIFY_STAGE_DIR"]).resolve()
     writes = [Path(p).resolve() for p in plan["sandbox"]["filesystem"]["allowWrite"]]
     assert writes and not any(folder.is_relative_to(w) for w in writes)
+
+
+READ_WRITE = """
+import sys
+earlier, other = sys.argv[1:]
+print(open(earlier).read())
+for path, mode in ((earlier, "a"), (earlier + ".new", "w"), (other, "r")):
+    try:
+        open(path, mode).close()
+        print("got", path)
+    except OSError:
+        print("refused")
+"""
+
+
+def test_a_swarm_stage_tool_server_reads_its_run_but_writes_nothing_there_nor_reads_others(
+    real: Connectors, tmp_path: Path
+) -> None:
+    """#514: an earlier stage's artifact of the same run, by its absolute path, is the tool's to
+    read (as a connector stage's run is), never to change; another run's is not even readable."""
+    install(real, tmp_path, "plain")
+    runs = real.data_dir / "worlds/w1/runs"
+    earlier, other = runs / "run_1/s_before/take.wav", runs / "run_2/s_before/take.wav"
+    for file in (earlier, other):
+        file.parent.mkdir(parents=True)
+        file.write_text("vocal")
+    [config] = real.agent_servers("w1", ["plain"], run=("run_1", "s_swarm")).values()
+    # its own sandbox, running this script in place of its server
+    argv = [config["command"], *config["args"]]
+    argv = argv[: argv.index("--") + 1] + [sys.executable, "-c", READ_WRITE]
+    done = subprocess.run(
+        [*argv, str(earlier), str(other)],
+        env=os.environ | config["env"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.stdout.split("\n") == ["vocal", "refused", "refused", "refused", ""]
+    assert earlier.read_text() == "vocal" and not earlier.with_suffix(".wav.new").exists()

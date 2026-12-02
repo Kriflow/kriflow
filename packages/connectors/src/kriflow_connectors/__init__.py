@@ -1432,7 +1432,8 @@ class Connectors:
         nothing. A command's config also names, as `stderr`, the file its last stderr lines land
         in, for the session to show when it fails to start; not MCP's, so the runtime takes it
         out before handing the config on. `run`, the (run, stage) it works for without being
-        confined to it (a swarm stage's), names its run identity only; every command's process
+        confined to it (a swarm stage's), names its run identity and lends it the run's folders
+        to read, never to write; every command's process
         gets its Manifest's Resources. `login`, the World Login a swarm stage names, goes to
         each server whose package accepts one, which then runs confined to the stage. Raises
         ConnectorError when one is missing a credential or the login is gone."""
@@ -1450,8 +1451,12 @@ class Connectors:
             where, handed = stage, None
             if login is not None and accepts_login(connector) and (where := stage or run):
                 known, handed = self._hand(connector, login, where)
+            elif run and not stage:  # its run's folders to read (an earlier stage's files)
+                folder = self.data_dir / "worlds" / world_id / "runs" / run[0]
+                folder.mkdir(parents=True, exist_ok=True)
+                known = Grants(reads=[folder], env=self.identity(world_id, run))
             else:
-                known = Grants(env=self.identity(world_id, run)) if run and not stage else None
+                known = None
             confined, sandboxed = self.confine(connector, env, where, extra=known)
             assert confined is not None  # it has a command
             self._watched.append((connector, confined))
