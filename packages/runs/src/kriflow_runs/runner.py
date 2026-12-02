@@ -571,10 +571,14 @@ def _start_tick(workflow_id: str, fired_at: str) -> tuple[str, str] | None:
         )
         return None
     if pinned.skip_when_live and any(
-        (live := runner.storage.get_run(run_id)) is not None and live.workflow_id == workflow_id
+        (live := runner.storage.get_run(run_id)) is not None
+        and live.workflow_id == workflow_id
+        and _working(runner, run_id)
         for run_id in runner.storage.active_run_ids(pinned.world_id)
     ):
-        log.info("schedule fired for %s at %s, skipped: a run of it is live", workflow_id, fired_at)
+        log.info(
+            "schedule fired for %s at %s, skipped: a run of it is working", workflow_id, fired_at
+        )
         return None
     if pinned.schedule is None:
         # DBOS learns of a dropped schedule only at its next poll; a tick in that gap would
@@ -597,6 +601,22 @@ def _start_tick(workflow_id: str, fired_at: str) -> tuple[str, str] | None:
     )  # fmt: skip
     run = runner.storage.add_run(run, pinned.stages)
     return run.id, run.world_id
+
+
+def _working(runner: "Runner", run_id: str) -> bool:
+    """Whether `skip_when_live` counts the run (ADR 0037): it works unless it waits for a person,
+    at its own gate or, as a parent, on children that all wait for a person themselves."""
+    run = runner.storage.get_run(run_id)
+    if run is None or run.status in TERMINAL:
+        return False
+    live = [
+        c
+        for c in runner.storage.child_run_ids(run_id)
+        if (child := runner.storage.get_run(c)) is not None and child.status not in TERMINAL
+    ]
+    if run.status == "waiting_gate" or (run.status == "running" and live):
+        return any(_working(runner, c) for c in live)
+    return True
 
 
 @DBOS.workflow(name="swarmify.run")

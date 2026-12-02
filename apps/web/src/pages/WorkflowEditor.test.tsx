@@ -518,8 +518,8 @@ test("a stage's not_before and the schedule's skip_when_live edit the YAML, and 
   const { screen } = await mountAt("/worlds/world_1/workflows/new");
   await screen.getByRole("tab", { name: "Stages" }).click();
   await screen.getByLabelText("Schedule (cron, UTC)").fill("0 8 * * 1");
-  await screen.getByLabelText("Skip a tick while a run of it is live").click();
-  await expect.element(screen.getByTestId("schedule")).toMatchTextContent(/A tick is skipped while a run of it is live\./);
+  await screen.getByLabelText("Skip a tick while a run of it is working").click();
+  await expect.element(screen.getByTestId("schedule")).toMatchTextContent(/A tick is skipped while a run of it is working, not while it waits at a gate\./);
   await screen.getByLabelText("Not before (17:00 America/Toronto) of research").fill("17:00 Mars/Base");
   await expect.element(screen.getByTestId("problems")).toMatchTextContent(/research: not_before names an unknown timezone 'Mars\/Base'/);
   await screen.getByLabelText("Not before (17:00 America/Toronto) of research").fill("17:00 America/Toronto");

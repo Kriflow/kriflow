@@ -75,7 +75,8 @@ SYSTEM = """You are the planner of Kriflow. You turn what an operator describes 
 and edit the one they have. Answer only with the JSON the schema asks for.
 
 A workflow is YAML: `name`, optional `schedule` (cron, UTC), `skip_when_live` (true: a schedule
-tick starts nothing while a run of it is live), `budget_usd`, `agents` (the
+tick starts nothing while a run of it is working; one waiting at a gate does not count),
+`budget_usd`, `agents` (the
 default for swarm stages), `given` (the files a run of it is handed before its first stage, when
 a fan-out stage runs it per item: its stages may name them as inputs), and `stages`, a list where
 each stage is `- <type>: <stage name>` plus its fields:

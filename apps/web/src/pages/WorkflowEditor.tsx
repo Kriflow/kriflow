@@ -713,7 +713,7 @@ export function WorkflowEditor() {
                     ? `Next run ${new Date(nextRunAt).toLocaleString()}.`
                     : "Save a valid schedule to see the next run."}
                   {workflowId && !dirty && nextRunAt && " It starts on its own and shows on the runs page."}
-                  {skipWhenLive && " A tick is skipped while a run of it is live."}
+                  {skipWhenLive && " A tick is skipped while a run of it is working, not while it waits at a gate."}
                 </>
               ) : (
                 "None. Add a cron schedule in Stages or YAML to run it on its own."
@@ -860,7 +860,7 @@ function StageList({
               checked={doc.skip_when_live === true}
               onChange={(e) => onTop("skip_when_live", e.target.checked || "")}
             />
-            Skip a tick while a run of it is live
+            Skip a tick while a run of it is working
           </label>
         </div>
         <label>

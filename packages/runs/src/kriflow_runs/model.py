@@ -132,7 +132,8 @@ class Pinned:
     budget_warn_usd: float | None = None
     """The workflow's warn amount: the spend at which `budget.warning` fires."""
     skip_when_live: bool = False
-    """A schedule tick starts nothing, and says so in the log, while a run of it is live."""
+    """A schedule tick starts nothing, and says so in the log, while a run of it works; one that
+    waits for a person at a gate, or on children that all do, does not count (ADR 0037)."""
 
 
 @dataclass(frozen=True)
