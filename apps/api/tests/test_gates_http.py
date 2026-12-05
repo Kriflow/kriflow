@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 import pytest
-from api_fakes import FakeNotifier, studio, until
+from api_fakes import FakeNotifier, sign_in_fake_publish, studio, until
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -62,6 +62,7 @@ def running(
     tmp_path: Path, calls: list[str], notifier: FakeNotifier, transport: FakeTransport
 ) -> Iterator[TestClient]:
     connector = lambda _run, _id, stage: calls.append(stage.name)  # noqa: E731
+    sign_in_fake_publish(tmp_path)  # the confirm gate refuses a post that has no account
     app = create_app(
         tmp_path, connector=connector, notifier=notifier, retro=False, transport=transport
     )
