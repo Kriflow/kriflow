@@ -394,3 +394,20 @@ def test_a_publish_refusal_is_never_fixable(
     assert not isinstance(refused.value, Fixable)
     notify = Connector("c_1", W, "slack", "notify")
     assert _fixable(notify, "fixable: the caption is too long") is None
+
+
+def test_a_publish_preview_says_a_package_has_no_setup_before_a_person_approves(
+    connectors: Connectors, transport: FakeTransport, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "packages/clicks", repo / "connectors/clicks")
+    connectors.packages = Packages(connectors.packages.root, repo)
+    connectors.packages.install("connectors/clicks")
+    connectors.enable(W, "clicks", "1.0.0")
+    transport.outputs["preview"] = [{"fields": [], "problems": []}] * 2
+    config = {"calls": "clicks", "params": {}}
+    shown = connectors.publish_preview(W, config)
+    assert shown is not None and any("clicks needs its Setup" in p for p in shown["problems"])
+    connectors.save_setup(W, "clicks", {"token": "t"}, {})
+    shown = connectors.publish_preview(W, config)
+    assert shown is not None and shown["problems"] == []
