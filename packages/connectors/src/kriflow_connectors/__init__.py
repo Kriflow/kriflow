@@ -1673,6 +1673,11 @@ class Connectors:
         except ConnectorError as exc:
             raw = {"fields": [], "problems": [f"{connector.name} preview failed: {exc}"]}
         shown = publish.checked_preview(raw)
+        if connector.version is not None:  # a gate must not be approved for a post that cannot go
+            try:
+                self._env(connector)
+            except ConnectorError as exc:
+                shown["problems"].append(str(exc))
         # The gate's edits stand even when a connector forgets to apply them.
         for f in shown["fields"]:
             if f["editable"] and f["key"] in (edits or {}):

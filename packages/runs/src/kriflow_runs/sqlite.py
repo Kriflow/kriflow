@@ -263,6 +263,13 @@ class SqliteStorage:
                 )
             if state.status in ENDED:  # a run that ended holds no Entry (issue 541)
                 release(conn, run_id, state.status)
+                # a Fork that took over an Item of an ended parent settles it: nothing else will
+                conn.execute(
+                    "UPDATE fanout_items SET status = ?, error = NULL WHERE child_run_id = ?"
+                    " AND status = 'running' AND run_id IN"
+                    " (SELECT id FROM runs WHERE status IN ('done', 'failed', 'aborted'))",
+                    (state.status, run_id),
+                )
             saved = self._read(conn, run_id)
             assert saved is not None
             append(conn, _updated(saved))

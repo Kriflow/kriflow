@@ -348,7 +348,7 @@ class RunControl:
         source = self.storage.get_run(run_id)
         if source is None:
             raise KeyError(f"run not found: {run_id}")
-        if problem := in_family(source):
+        if problem := self._family(source):
             raise Illegal(problem)
         if not 0 <= index < len(source.stages):
             raise ValueError(f"stage {index} is not one of the run's {len(source.stages)} stages")
@@ -362,6 +362,7 @@ class RunControl:
             self.pin(source.workflow_id, source.workflow_version)  # today's check, or raises
         run = self.storage.fork(self._new_fork(source), source, index)
         copy_run_files(self.data_dir, source, run, index, self._older(source))
+        self._attach(source, run)
         self._enqueue(run)
         return run
 
@@ -510,6 +511,15 @@ class RunControl:
         else:
             child = self.storage.fork(fork, source, at, stages)
         copy_run_files(self.data_dir, source, child, at, self._older(source))
+        self._hand_over(run, index, visit, key, item, child, retried)
+        return child
+
+    def _hand_over(
+        self, run: Run, index: int, visit: int, key: str, item: Item, child: Run, retried: bool
+    ) -> None:
+        """Make `child` the child of the fan-out Item `key` of `run` and hand it the Item's
+        Entry. When the Entry cannot be handed the Item fails saying so, `child` is aborted and
+        Illegal is raised."""
         self.storage.set_item(run.id, index, visit, key, "running", child.id, retried=retried)
         query = self.storage.stage_def(run.id, index)[1].config.get("from_list") or {}
         if item.entry is not None and query and self.lists is not None:
@@ -523,7 +533,31 @@ class RunControl:
                 self.storage.save_state(child.id, replace(state_of(child), status="aborted"))
                 self.storage.set_item(run.id, index, visit, key, "failed", None, why)
                 raise Illegal(why) from exc
-        return child
+
+    def _family(self, run: Run) -> str | None:
+        """Why `run` cannot be forked as a child (`in_family`), None when it is not a child or
+        its parent has ended: a finished parent has no gate to send the Item back from, so the
+        Fork stays in the family instead (`_attach`)."""
+        if run.parent_run_id is None:
+            return None
+        parent = self.storage.get_run(run.parent_run_id)
+        return None if parent is None or parent.status in TERMINAL else in_family(run)
+
+    def _unforkable(self, run: Run, index: int) -> str | None:
+        if run.parent_run_id and not self._family(run):
+            run = replace(run, parent_run_id=None)
+        return unforkable(run, index)
+
+    def _attach(self, source: Run, fork: Run) -> None:
+        """A Fork of a child whose parent has ended takes the child's place as its Item's child
+        (issue 649), so its Entry is handed to it and its end settles the Item and the Entry."""
+        found = self.storage.item_of(source.id) if fork.parent_run_id else None
+        if found is None:
+            return
+        parent_id, index, visit, key = found
+        parent = self._any(parent_id)
+        item = next(i for i, v in self.storage.items(parent_id, index, visit) if v.key == key)
+        self._hand_over(parent, index, visit, key, item, fork, False)
 
     def _item_fork(self, source: Run, at: int, parent_id: str) -> tuple[Run, int, list[StageDef]]:
         """The Fork that runs a fan-out Item's failed or sent-back child again from stage `at`,
@@ -551,11 +585,15 @@ class RunControl:
         """The Fork of `source` to insert, queued. A fork copies the run, its Budget included,
         as the workflow's default. A Run Change's Fork skips `pin`: the change was just checked
         against the run's own stages."""
-        budget_usd = self.budget_for(source.world_id, workflow=source.budget_usd)
+        parent = source.parent_run_id if source.parent_run_id and not self._family(source) else None
+        parent = parent if parent and self.storage.get_run(parent) else None
+        budget_usd = self.budget_for(
+            source.world_id, workflow=source.budget_usd, parent_run_id=parent
+        )
         now = _now()
         return Run(
             new_id("run"), source.world_id, source.workflow_id, source.workflow_version,
-            source.name, "queued", now, now, [], budget_usd=budget_usd,
+            source.name, "queued", now, now, [], parent_run_id=parent, budget_usd=budget_usd,
             budget_warn_usd=source.budget_warn_usd,
         )  # fmt: skip
 
@@ -895,7 +933,7 @@ class RunControl:
         before, after = {"path": name, "text": old}, {"path": name, "text": text}
         if run.status in TERMINAL:
             fork = stage.index + 1
-            problems += [p for p in [unforkable(run, fork)] if p]
+            problems += [p for p in [self._unforkable(run, fork)] if p]
             return file, ChangeProposal(
                 change, stage.name, before, after, problems, run.revision, False,
                 fork_from=run.stages[fork].name if fork < len(run.stages) else None,
@@ -913,7 +951,7 @@ class RunControl:
         file, proposal = self._artifact_edit(run, change)
         stage = next(s for s in run.stages if s.id == change.stage)
         ended = run.status in TERMINAL
-        if problem := not_finished(stage) or (ended and unforkable(run, stage.index + 1)):
+        if problem := not_finished(stage) or (ended and self._unforkable(run, stage.index + 1)):
             raise Illegal(problem)
         if proposal.violations:
             raise ValueError("; ".join(proposal.violations))
@@ -997,7 +1035,7 @@ class RunControl:
             without = [d for d, s in zip(every, kept, strict=True) if s is not stage]
             violations = [v for v in self.check(run, without)[0] if v not in known]
         if ended:
-            return stage, event, before, not_now or unforkable(run, start), violations, start
+            return stage, event, before, not_now or self._unforkable(run, start), violations, start
         if not_now is None:
             try:
                 transition(kinds_of(run), state_of(run), event)
@@ -1089,7 +1127,7 @@ class RunControl:
         first = next((i for i, (a, b) in pairs if a != b), min(len(old), len(stages)))
         unfinished = next((s for s in run.stages if s.status not in ("done", "skipped")), None)
         index = min(first, len(stages) if unfinished is None else unfinished.index)
-        if problem := in_family(run):
+        if problem := self._family(run):
             return problem, index
         if old == stages:
             return "nothing would change", index
@@ -1117,6 +1155,7 @@ class RunControl:
         if saved is None:
             raise Illegal(moved(self._any(source.id), change.revision - 1))
         copy_run_files(self.data_dir, source, saved, index, self._older(source))
+        self._attach(source, saved)
         if change.kind == "artifact_edit":  # the Fork's copy of the file gets the new text
             path = stage_folder(self.data_dir, saved, change.stage_index) / "artifacts"
             (path / change.payload["path"]).write_text(change.payload["text"])
