@@ -32,6 +32,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = ["api", "web", "sandbox", "graph-writer"]
 HEALTH_SECONDS = 600
+BACKUPS = "/backups/swarmify"
+"""Where --backup writes: the backups disk, not the data disk (since 2026-11-22)."""
 
 
 class Failed(Exception):
@@ -83,7 +85,7 @@ def deploy(
     try:
         if args.backup:
             backup = [sys.executable, "tools/backup_data.py", args.backup]
-            must([*backup, "--dest", "/data", "--keep", "3"], "the backup failed; nothing deployed")
+            must([*backup, "--dest", BACKUPS, "--keep", "3"], "the backup failed; nothing deployed")
         if args.web_only:
             must([*compose, "up", "-d", "--build", "--no-deps", "web"], "web did not deploy")
             say("Deployed web.")

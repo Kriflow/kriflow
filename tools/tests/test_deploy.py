@@ -131,7 +131,14 @@ def test_the_backup_comes_first_and_a_failed_one_deploys_nothing(tmp_path: Path)
     box = Box(state("drained"), state("serving"))
     assert box.deploy("--backup", "pre-571", root=tmp_path) == 0
     assert box.steps()[0] == "backup"
-    assert box.cmds[0][1:] == ["tools/backup_data.py", "pre-571", "--dest", "/data", "--keep", "3"]
+    assert box.cmds[0][1:] == [
+        "tools/backup_data.py",
+        "pre-571",
+        "--dest",
+        "/backups/swarmify",
+        "--keep",
+        "3",
+    ]
     assert box.cmds[1][:6] == ["docker", "compose", "-f", "compose.yaml", "-f", "compose.gpu.yaml"]
 
     failed = Box(fails=("tools/backup_data.py",))
