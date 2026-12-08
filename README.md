@@ -1919,7 +1919,7 @@ Agent SDK bundles, linked to `/usr/local/bin/claude` for graphify.
   `docker run --rm -v swarmify_data:/data -v "$PWD":/out debian tar czf /out/data.tgz -C /data .`
   and the reverse `tar xzf` on the VM.
 - Backups: back up only when a deploy changes stored data (a migration, a new data layout), not
-  on every deploy, with `python3 tools/backup_data.py LABEL [--dest /data] [--keep 3] [--dry-run]`
+  on every deploy, with `python3 tools/backup_data.py LABEL [--dest /backups/swarmify] [--keep 3] [--dry-run]`
   on the host, as a user in the docker group. It writes
   `DEST/swarmify-data-backup-LABEL-YYYYMMDD-HHMM.tar.zst` from the `swarmify_data` volume in a
   throwaway container of the api image: each SQLite file copied with SQLite's backup API, the

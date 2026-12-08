@@ -1,7 +1,7 @@
 """Back up the `data` volume slim (README, Deployment, Backups): run only when a deploy changes
 stored data, keep the newest 3.
 
-    python3 tools/backup_data.py LABEL [--dest /data] [--keep 3] [--dry-run]
+    python3 tools/backup_data.py LABEL [--dest /backups/swarmify] [--keep 3] [--dry-run]
                                  [--volume swarmify_data] [--image swarmify-api]
 
 Run on the host as a user in the docker group, no sudo: it starts itself again in a throwaway
@@ -197,7 +197,7 @@ def inside(label: str, root: Path, dest: Path, keep: int, dry: bool, owner: str)
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Back up the data volume slim.")
     ap.add_argument("label")
-    ap.add_argument("--dest", default="/data")
+    ap.add_argument("--dest", default="/backups/swarmify")
     ap.add_argument("--keep", type=int, default=3)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--volume", default="swarmify_data")
