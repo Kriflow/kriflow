@@ -1,6 +1,7 @@
 """Retention deletes old run binaries and keeps every markdown record; outcomes land in a
 sidecar beside the publish artifact, which they never rewrite."""
 
+import json
 import os
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -154,3 +155,32 @@ def test_a_record_with_outcomes_in_its_text_is_read_and_moved_out_on_the_next_ou
     assert fields["outcomes"] == {"views": 12} and "views" not in fields
     memory.record_outcome("w1", path, {"views": 15}, "views", NOW)
     assert (memory.world_folder("w1") / path).read_text() == text
+
+
+def test_an_outcome_keeps_one_dated_snapshot_a_day_beside_the_latest(memory: Memory) -> None:
+    """Bowl Cut Science's Verdict asks how a post did 48 hours and 7 days after it went out, but
+    each outcome replaced the last. The sidecar keeps the latest of each UTC day in `history`
+    (no curves), oldest first; the latest totals read as before. A sidecar from before history
+    starts it with the numbers it held."""
+    path = memory.write_artifact(
+        "w1", "r1", "s9", "publish", "publish.md", "# Posted\n", kind="publish"
+    )
+    sidecar = memory.world_folder("w1") / "runs/r1/s9/artifacts/.publish.md.outcomes.json"
+    old = {"outcomes": {"views": 10}, "outcomes_at": NOW.isoformat(), "primary_metric": "views"}
+    sidecar.write_text(json.dumps(old))  # written before history existed
+    curve = {"retention": [[0, 1], [1, 0.2]]}
+    memory.record_outcome(
+        "w1", path, {"views": 40}, "views", NOW + timedelta(hours=30), curves=curve
+    )
+    memory.record_outcome("w1", path, {"views": 90}, "views", NOW + timedelta(hours=34))
+    memory.record_outcome("w1", path, {"views": 700}, "views", NOW + timedelta(days=7))
+
+    [(_, fields)] = memory.publish_records("w1")
+    assert (fields["outcomes"], fields["outcomes_at"]) == (
+        {"views": 700}, (NOW + timedelta(days=7)).isoformat()
+    )  # fmt: skip
+    assert fields["history"] == [
+        {"at": NOW.isoformat(), "outcomes": {"views": 10}},
+        {"at": (NOW + timedelta(hours=34)).isoformat(), "outcomes": {"views": 90}},
+        {"at": (NOW + timedelta(days=7)).isoformat(), "outcomes": {"views": 700}},
+    ]

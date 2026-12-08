@@ -373,6 +373,26 @@ def is_allowed(tool: str, allowed: list[str]) -> bool:
     return any(tool == a or (a.endswith("*") and tool.startswith(a[:-1])) for a in allowed)
 
 
+def _outcomes(
+    records: list[tuple[str, dict[str, Any]]], ask: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The publish records `ask` narrows to (`runs`, `links`, `since`), without curves when
+    `curves` is false."""
+    runs, links = set(ask.get("runs") or []), set(ask.get("links") or [])
+    since, out = str(ask.get("since") or ""), []
+    for path, fields in records:
+        posted = fields.get("links")
+        posted = set(posted.values()) if isinstance(posted, dict) else set()
+        if runs and str(fields.get("run") or path.split("/")[1]) not in runs:
+            continue
+        if (links and not links & posted) or str(fields.get("created") or "") < since:
+            continue
+        if ask.get("curves") is False:
+            fields = {k: v for k, v in fields.items() if k != "curves"}
+        out.append({"path": path, **fields})
+    return out
+
+
 def _obj(*required: str, **props: dict[str, Any]) -> dict[str, Any]:
     return {"type": "object", "properties": props, "required": list(required)}
 
@@ -505,9 +525,19 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
     "publish_outcomes": (
         "How the world's published posts did: each publish record's path and fields, with its"
         " latest outcomes (views and other metrics by name, `outcomes_at`, `primary_metric`)"
-        " once the platform reported them, and its `curves` (such as a retention curve, each a"
-        " list of [x, y] points) when the platform gave any.",
-        _obj(),
+        " once the platform reported them, `history` (the latest outcomes of each day, dated),"
+        " and its `curves` (such as a retention curve, each a list of [x, y] points) when the"
+        " platform gave any. Every filter given narrows the records; none gives them all.",
+        _obj(
+            runs={"type": "array", "items": {"type": "string"}, "description": "Only these runs'"},
+            links={
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Only records with one of these post URLs among their links",
+            },
+            since=_str("Only records created at or after this ISO time"),
+            curves={"type": "boolean", "description": "false leaves the curves out"},
+        ),
     ),
     "write_note": (
         "Write what you learned as a markdown note in the run folder.",
@@ -1405,7 +1435,7 @@ class Swarm:
             ),
             "list_assets": lambda a: json.dumps(files.assets(world_id)),
             "publish_outcomes": lambda a: json.dumps(
-                [{"path": p, **f} for p, f in files.publish_records(world_id)], default=str
+                _outcomes(files.publish_records(world_id), a), default=str
             ),
             "write_note": lambda a: (
                 "Wrote "

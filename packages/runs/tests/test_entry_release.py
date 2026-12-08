@@ -28,6 +28,7 @@ from kriflow_runs import (
 )  # fmt: skip
 from kriflow_runs import runner as runs_runner
 from kriflow_runs.control import defs
+from kriflow_runs.lists import release
 from runs_fakes import FakeNotifier, wait_for
 
 WORLD = "world_a"
@@ -417,6 +418,25 @@ def test_a_published_entry_is_not_moved_on_by_its_queries_on_finish(
     at(runner, parent.id, "done")
     entry = lists.get(WORLD, "tickets", "t-b")
     assert (entry.status, entry.claimed_by) == ("closed", None)
+
+
+def test_a_later_run_moves_a_released_published_entry_on(lists: WorldLists) -> None:
+    """Issue 656 follow-up: Bowl Cut Science's Channel learn judged four published Pilots days
+    after their runs ended, and each move to a verdict status was dropped without a word. The
+    guard keeps the runs that worked an Entry from undoing its post; a run that never held it
+    moves it on."""
+    lists.declare(
+        WORLD, "tickets", [*STATUSES, "passed"], done=["closed", "passed"], published="closed"
+    )
+    lists.claim(WORLD, "tickets", "run_1", order="rank")  # t-b
+    lists.published(WORLD, "run_1", {"forum": "https://f/1"})
+    held = lists.set_status(WORLD, "tickets", ["t-b"], "rejected", by="run", run_id="run_1")
+    assert [e.status for e in held] == ["closed"]  # its own run never undoes the post
+    with lists._conn() as conn:  # run_1 ends
+        release(conn, "run_1")
+    moved = lists.set_status(WORLD, "tickets", ["t-b"], "passed", by="run", run_id="run_learn")
+    assert [(e.key, e.status) for e in moved] == [("t-b", "passed")]
+    assert lists.get(WORLD, "tickets", "t-b").status == "passed"
 
 
 def test_an_items_gate_opened_under_older_rules_is_settled_again_at_launch(
