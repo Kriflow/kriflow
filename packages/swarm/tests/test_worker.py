@@ -142,6 +142,40 @@ def test_a_worker_reads_the_world_publish_outcomes(board: SqliteStorage, tmp_pat
     ]
 
 
+def test_a_worker_reads_only_the_publish_outcomes_it_asks_for(
+    board: SqliteStorage, tmp_path: Path
+) -> None:
+    """Bowl Cut Science's Learn got every post of the world with its retention curves, 250K
+    characters, and never read a number. A worker narrows the records to runs, post links or a
+    time and leaves the curves out; asking for nothing still gives everything as before."""
+    _seed(board)
+    files = DiskFiles(tmp_path)
+    curve = {"retention": [[0.0, 1.0]]}
+    yt = {"youtube": "https://youtu.be/a"}
+    files.published = [
+        ("runs/r0/s/artifacts/publish.md", {"run": "r0", "created": "2026-11-01T22:00:00+00:00"}),
+        (
+            "runs/r1/s/artifacts/publish.md",
+            {"run": "r1", "created": "2026-12-01T22:00:00+00:00", "links": yt, "curves": curve},
+        ),
+        ("runs/r2/s/artifacts/publish.md", {"run": "r2", "created": "2026-12-02T22:00:00+00:00"}),
+    ]
+    asks = [
+        {"runs": ["r1", "r2"], "curves": False},
+        {"links": ["https://youtu.be/a"]},
+        {"since": "2026-12-02T00:00:00+00:00"},
+    ]
+    calls = [Call(tool_id("publish_outcomes"), a) for a in asks]
+    script = Script([GRAPH, CLAIM, *calls, FINISH, Say("Done.")], PASS)
+    swarm = Swarm(board, SdkRuntime(transport=script.transport), files, graphs=DiskGraphs(tmp_path))
+    _run(swarm, tmp_path)
+    assert not any(o.is_error for o in script.outcomes), script.outcomes
+    runs, linked, since = (json.loads(o.text) for o in script.outcomes[2:5])
+    assert [r["run"] for r in runs] == ["r1", "r2"] and "curves" not in runs[0]
+    assert [(r["run"], r["curves"]) for r in linked] == [("r1", curve)]
+    assert [r["run"] for r in since] == ["r2"]
+
+
 def test_the_planner_seeds_an_empty_board_from_its_json_answer(
     board: SqliteStorage, tmp_path: Path
 ) -> None:

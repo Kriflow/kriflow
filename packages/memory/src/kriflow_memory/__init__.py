@@ -93,7 +93,9 @@ __all__ = [
 
 OUTCOME = "## Outcome\n\n"
 """The body section records from before the sidecar carry their outcome in."""
-OUTCOME_FIELDS = ("outcomes", "outcomes_at", "primary_metric", "curves", "views", "views_at")
+OUTCOME_FIELDS = (
+    "outcomes", "outcomes_at", "primary_metric", "curves", "history", "views", "views_at"
+)  # fmt: skip
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 INLINE_MAX = 1 << 20
 """The largest file an artifact listing inlines as text, in bytes."""
@@ -152,6 +154,27 @@ def _split(text: str) -> tuple[dict[str, Any], str]:
 
 def _outcomes_of(file: Path) -> Path:
     return file.with_name(f".{file.name}{OUTCOMES}")
+
+
+HISTORY = "history"
+
+
+def _history(sidecar: Path, snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    """The sidecar's dated snapshots with `snapshot` replacing any of its UTC day. A sidecar
+    from before history starts it with the outcome it held."""
+    try:
+        had = json.loads(sidecar.read_text())
+    except (OSError, ValueError):
+        had = {}
+    had = had if isinstance(had, dict) else {}
+    kept = had.get(HISTORY)
+    if not isinstance(kept, list):
+        kept = (
+            [{"at": had["outcomes_at"], "outcomes": had["outcomes"]}] if "outcomes" in had else []
+        )
+    by_day = {str(s.get("at", ""))[:10]: s for s in kept if isinstance(s, dict)}
+    by_day[snapshot["at"][:10]] = snapshot
+    return sorted(by_day.values(), key=lambda s: str(s.get("at", "")))
 
 
 def _with_outcomes(file: Path, fields: dict[str, Any]) -> dict[str, Any]:
@@ -519,6 +542,8 @@ class Memory:
         `primary_metric`, the one the scorecard ranks by) into its sidecar, replacing the last,
         with `visibility`, how its platform shows the post (`visible`, `visibility_label`), when
         one says, and `curves` (named lists of [x, y] points) as given, when there are any.
+        `history` keeps the latest outcome of each UTC day (no curves), oldest first, so a
+        reader can tell how the post did a set time after it went out.
         A record from before the sidecar has its outcome fields and Outcome section taken out,
         once; after that the record itself is never written for an outcome."""
         file = self._inside(world_id, path)
@@ -526,12 +551,14 @@ class Memory:
         if any(k in fields for k in OUTCOME_FIELDS) or OUTCOME in body:
             kept = {k: v for k, v in fields.items() if k not in OUTCOME_FIELDS}
             file.write_text(_frontmatter(kept) + body.split(OUTCOME)[0].rstrip("\n") + "\n")
+        when = at.astimezone(UTC).isoformat()
         found = {
             "outcomes": metrics,
-            "outcomes_at": at.astimezone(UTC).isoformat(),
+            "outcomes_at": when,
             "primary_metric": primary,
             **(visibility or {}),
             **({"curves": dict(curves)} if curves else {}),
+            HISTORY: _history(_outcomes_of(file), {"at": when, "outcomes": metrics}),
         }
         # whole or not at all, so a scorecard read meanwhile never sees half a sidecar; the temp
         # name ends like a sidecar, so the graph's watch and prune pass over it too

@@ -661,8 +661,10 @@ class WorldLists:
         """Move every Entry of `keys` to `status` at once, or none when one is unknown. An Entry
         already there is left as it is, with no event. A working status is shown only for the
         run holding the Entry, never stored; any other status is stored and shows at once.
-        Moved by a person (no `run_id`), an Entry's failure count starts again (issue 652). A
-        run never moves an Entry out of its list's published status (issue 656)."""
+        Moved by a person (no `run_id`), an Entry's failure count starts again (issue 652). A run
+        that held an Entry never moves it out of its list's published status (issue 656): the
+        posting run and its fan-out leave it published. A run that never held it (a later
+        Verdict, say) moves it like a person would."""
         if not keys:
             raise ValueError("name at least one Entry")
         now, out = _now(), []
@@ -677,7 +679,11 @@ class WorldLists:
                         raise KeyError(f"no Entry {key!r} in {name}")
                     if run_id is None or entry.claimed_by != run_id:
                         self._kept(declared, status)
-                    if run_id is not None and entry.status == declared.published:
+                    if (
+                        run_id is not None
+                        and run_id in entry.runs
+                        and entry.status == declared.published
+                    ):
                         out.append(entry)  # what went out is recorded, never undone (656)
                         continue
                     payload: dict[str, Any] = {}
