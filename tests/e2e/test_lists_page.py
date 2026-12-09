@@ -157,8 +157,9 @@ def test_curating_a_list_from_a_phone(phone: Page, world: dict[str, str]) -> Non
     expect(sheet).to_contain_text("Changed score by operator")
     expect(sheet.get_by_role("link", name="Make it")).to_be_visible()
     fits(phone)
+    expect(sheet.get_by_test_id("entry-file")).to_contain_text("Why it scores 7.")  # read inline
     sheet.get_by_role("link", name="Open file").click()
-    expect(phone.locator("main")).to_contain_text("Why it scores 7.")
+    expect(phone.get_by_test_id("document")).to_contain_text("Why it scores 7.")
     phone.go_back()
     cards.filter(has_text="Idea A").get_by_role("button").click()
     sheet.get_by_role("link", name="Make it").click()
