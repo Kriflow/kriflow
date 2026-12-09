@@ -141,3 +141,10 @@ test("a fenced block stays whole across blank lines, and a table is a table in a
   expect(frame.scrollWidth).toBeGreaterThan(frame.clientWidth);
   expect(getComputedStyle(screen.container.querySelector("td")!).position).toBe("sticky");
 });
+
+test("a heading with its text right under it (no blank line) heads that text, not swallows it", async () => {
+  expect(mdBlocks("## Original\nSent out for salt.\n## Payoff\nFishing again!")).toEqual(["## Original", "Sent out for salt.", "## Payoff", "Fishing again!"]);
+  const screen = await render(<Markdown text={"## Original\nSent out for salt."} />);
+  expect(screen.container.querySelector("h4")?.textContent).toBe("Original");
+  expect(screen.container.querySelector("p")?.textContent).toBe("Sent out for salt.");
+});

@@ -20,7 +20,7 @@ const ITEM = /^([-*] |\d+\. )/;
 
 /** A document's blocks: split at blank lines, except inside a fenced code block, which stays
  * whole. A list right under a line of text (no blank line, as chat replies write it) is a block
- * of its own, and so is the text after it. */
+ * of its own, and so is the text after it; a heading line is always a block of its own. */
 export function mdBlocks(text: string): string[] {
   const blocks: string[] = [];
   let cur: string[] = [];
@@ -34,6 +34,13 @@ export function mdBlocks(text: string): string[] {
     const fence = line.trim().startsWith("```");
     if (fence && !fenced) close(); // a fence opens its own block
     const last = [...cur].reverse().find((l) => !/^\s/.test(l)); // an item's indented lines are the item
+    // A heading is one line: the text under it (no blank line between) is a paragraph of its own.
+    if (!fenced && /^#{1,6}\s/.test(line)) {
+      close();
+      cur.push(line);
+      close();
+      continue;
+    }
     if (!fenced && last !== undefined && line.trim() && ITEM.test(line) !== ITEM.test(last) && !/^\s/.test(line)) close();
     if (!fenced && !line.trim()) close();
     else cur.push(line);
