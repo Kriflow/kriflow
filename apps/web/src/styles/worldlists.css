@@ -11,6 +11,9 @@ button.entry-open:hover { background: var(--raised); }
 .entry-open b { font-weight: 500; overflow-wrap: anywhere; }
 .entry-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; color: var(--faint); font-size: 0.75rem; }
 .entry-meta > span { overflow-wrap: anywhere; }
+/* A field on a card: its name, then its value clamped to three lines; the sheet has it whole. */
+.entry-meta > .entry-field { flex-basis: 100%; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; color: var(--muted); }
+.entry-key { color: var(--faint); }
 .batch-bar { display: flex; align-items: center; gap: 12px; margin-top: var(--gap); }
 .batch-count { flex: 1; font-weight: 500; }
 .move-note { display: grid; gap: 6px; margin-bottom: 8px; }
@@ -23,6 +26,14 @@ button.entry-open:hover { background: var(--raised); }
 .entry-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; overflow-wrap: anywhere; }
 .entry-edit { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 10px; align-items: end; }
 .entry-edit label { display: grid; gap: 4px; min-width: 0; font-size: 0.75rem; color: var(--muted); }
+/* A value reads whole: wrapped, grown to its text; a long one takes the full row, and on a phone
+   every field does. */
+.entry-edit label.long { grid-column: 1 / -1; }
+.entry-edit textarea, .entry-edit input { color: var(--text); font-size: var(--fs-body); }
+.entry-edit textarea { width: 100%; field-sizing: content; min-height: calc(1lh + 16px); resize: none; line-height: 1.45; overflow-wrap: anywhere; }
+@media (max-width: 48rem) { .entry-edit { grid-template-columns: 1fr; } }
+.entry-file .md { overflow-wrap: anywhere; font-size: 0.9375rem; line-height: 1.6; }
+.entry-file pre { white-space: pre-wrap; }
 .entry-edit button { grid-column: 1 / -1; justify-self: start; }
 .entry-history { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 0.8125rem; }
 .entry-history li { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }

@@ -10,7 +10,7 @@ import { fileUrl, Markdown, rawUrl, TypedText } from "./Artifacts";
 type Item = components["schemas"]["LibraryItem"];
 
 /** A file the library does not list (a run's note, a memory source), read as it is on disk. */
-async function unlisted(worldId: string, path: string): Promise<Item | null> {
+export async function unlisted(worldId: string, path: string): Promise<Item | null> {
   const response = await globalThis.fetch(fileUrl(worldId, path)).catch(() => null);
   if (!response?.ok) return null;
   const name = path.split("/").pop() ?? path;

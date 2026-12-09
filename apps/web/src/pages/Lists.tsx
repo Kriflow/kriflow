@@ -13,6 +13,8 @@ import { Sheet } from "../Sheet";
 import { Loading, Skeleton } from "../Skeleton";
 import { notify } from "../Toast";
 import "../styles/worldlists.css";
+import { Markdown } from "./Artifacts";
+import { unlisted } from "./Reader";
 
 type WorldList = components["schemas"]["WorldList"];
 type Entry = components["schemas"]["Entry"];
@@ -27,6 +29,10 @@ const why = (error: unknown) => {
 };
 /** A field's value as typed in its box: text stays text, anything else is JSON. */
 const shown = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+/** Long values first, so the text to read leads; short ones (ids, types, counts) after, each group
+ * in stored order. */
+const LONG = 40;
+const longFirst = (fields: [string, string][]) => [...fields].sort(([, a], [, b]) => Number(b.length > LONG) - Number(a.length > LONG));
 /** What was typed back as a value: text stays text when it was text, else JSON when it reads
  * as JSON (a number, true), else the text. */
 const typed = (s: string, was: unknown): unknown => {
@@ -229,10 +235,11 @@ export function Lists() {
                       {e.claimed_by && <span className="pill">held by a run</span>}
                       {e.score !== null && e.score !== undefined && <span>score {e.score}</span>}
                       {Object.entries(e.fields)
+                        .filter(([, v]) => shown(v) !== "")
                         .slice(0, 3)
                         .map(([k, v]) => (
-                          <span key={k}>
-                            {k} {shown(v)}
+                          <span key={k} className="entry-field">
+                            <span className="entry-key">{k}</span> {shown(v)}
                           </span>
                         ))}
                     </span>
@@ -462,6 +469,7 @@ function EntrySheet({
   const [score, setScore] = useState("");
   const [fields, setFields] = useState<[string, string][]>([]);
   const [busy, setBusy] = useState(false);
+  const [doc, setDoc] = useState<{ path: string; body: string } | null>(null);
 
   useEffect(() => {
     if (entryKey === null) return;
@@ -473,7 +481,11 @@ function EntrySheet({
         const e = data as unknown as Viewed;
         setEntry(e);
         setScore(e.score === null || e.score === undefined ? "" : String(e.score));
-        setFields(Object.entries(e.fields).map(([k, v]) => [k, shown(v)]));
+        setFields(longFirst(Object.entries(e.fields).map(([k, v]) => [k, shown(v)])));
+        // A text file reads inline below the fields; any other kind opens by its link.
+        const file = e.file;
+        if (file && /\.(md|markdown|txt)$/i.test(file))
+          void unlisted(worldId, file).then((d) => live && d && setDoc({ path: file, body: d.body }));
         // The runs by name; a run gone since keeps its id.
         for (const id of e.runs)
           api
@@ -541,20 +553,34 @@ function EntrySheet({
             </button>
           </div>
           <form className="entry-edit" onSubmit={(ev) => void save(ev)}>
+            {fields.map(([k, v], i) => (
+              <label key={k} className={v.length > LONG ? "long" : undefined}>
+                {k}
+                {/* field-sizing grows it to its text; rows is the floor where that is unsupported. */}
+                <textarea
+                  aria-label={k}
+                  rows={Math.min(8, Math.ceil(v.length / 40) || 1)}
+                  value={v}
+                  onChange={(ev) => setFields((f) => f.map((x, j) => (j === i ? [k, ev.target.value] : x)))}
+                />
+              </label>
+            ))}
             <label>
               Score
               <input type="number" step="any" inputMode="decimal" value={score} onChange={(ev) => setScore(ev.target.value)} />
             </label>
-            {fields.map(([k, v], i) => (
-              <label key={k}>
-                {k}
-                <input value={v} onChange={(ev) => setFields((f) => f.map((x, j) => (j === i ? [k, ev.target.value] : x)))} />
-              </label>
-            ))}
             <button type="submit" disabled={busy}>
               Save
             </button>
           </form>
+          {doc?.path === e.file && (
+            <>
+              <h3>File</h3>
+              <article className="panel entry-file" data-testid="entry-file">
+                <Markdown text={doc.body} base={{ worldId, path: doc.path }} />
+              </article>
+            </>
+          )}
           <h3>Runs</h3>
           {e.runs.length === 0 ? (
             <p className="faint">No run has held it yet.</p>

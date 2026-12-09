@@ -137,3 +137,53 @@ test("an Entry deletes from its sheet after a confirm; one a live run holds is r
   await expect.element(screen.getByText(/Could not delete: Entry 'dogs' of ideas is held by run run_1/)).toBeVisible();
   await expect.element(screen.getByRole("button", { name: /^Dogs/ })).toBeVisible();
 });
+
+test("an Entry reads whole on a phone: long values first and wrapped, one column, its file inline, Move on top", async () => {
+  const long = "Sent out for cigarettes, he comes back three days later with a fish and a story nobody in the village believes.";
+  const fields = { draft: "", kind: "joke", original: long, payoff: `${long} Twice.`, n: 3 };
+  let sent: unknown = null;
+  fakeFetch({
+    ...base,
+    "GET /api/worlds/world_1/lists": () => Response.json([ideas]),
+    "GET /api/worlds/world_1/lists/ideas/entries": () => Response.json([{ ...entry("a", "Fishing again"), fields, file: "assets/pitch.md" }]),
+    "GET /api/worlds/world_1/lists/ideas/entries/a": () => Response.json({ ...entry("a", "Fishing again"), fields, file: "assets/pitch.md", score: 8, history: [] }),
+    "GET /api/worlds/world_1/files/assets/pitch.md": () => new Response("---\nx: 1\n---\n# Pitch\n\nWhy it **scores** 8."),
+    "PATCH /api/worlds/world_1/lists/ideas/entries/a": async (req) => {
+      sent = await req.json();
+      return Response.json({ ...entry("a", "Fishing again"), fields, score: 8 });
+    },
+  });
+  await page.viewport(390, 844);
+  const { screen } = await mountAt("/worlds/world_1/lists");
+
+  // The card wraps its first fields, clamped, with no empty ones.
+  const card = screen.getByRole("button", { name: /^Fishing again/ });
+  await expect.element(card).toBeVisible();
+  const shownFields = [...card.element().querySelectorAll(".entry-field")];
+  expect(shownFields.map((f) => f.firstChild?.textContent)).toEqual(["kind", "original", "payoff"]);
+  for (const f of shownFields) expect(f.getBoundingClientRect().height).toBeLessThanOrEqual(3 * 1.5 * 12 + 2);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  await card.click();
+
+  const sheet = screen.getByTestId("entry-sheet");
+  await expect.element(sheet.getByTestId("entry-file")).toHaveTextContent("PitchWhy it scores 8.") // its front matter gone;
+  const labels = [...sheet.element().querySelectorAll(".entry-edit label")];
+  expect(labels.map((l) => l.firstChild?.textContent)).toEqual(["original", "payoff", "draft", "kind", "n", "Score"]);
+  // Every value shows in full, none scrolls inside its box, all in one column.
+  for (const box of sheet.element().querySelectorAll("textarea")) expect(box.scrollHeight).toBeLessThanOrEqual(box.clientHeight + 2);
+  expect(new Set(labels.map((l) => Math.round(l.getBoundingClientRect().left))).size).toBe(1);
+  expect(sheet.getByLabelText("original", { exact: true }).element().getBoundingClientRect().height).toBeGreaterThan(60);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  // Move comes before the fields.
+  const move = sheet.getByRole("button", { name: "Move" }).element().getBoundingClientRect();
+  expect(move.top).toBeLessThan(labels[0]!.getBoundingClientRect().top);
+  await expect.element(sheet.getByRole("link", { name: "Open file" })).toBeVisible();
+
+  await page.viewport(1280, 800);
+  // An edit saves only what changed, typed back as it was stored.
+  await sheet.getByLabelText("payoff", { exact: true }).fill("Twice.");
+  await sheet.getByLabelText("n", { exact: true }).fill("4");
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await expect.element(screen.getByText("Saved.", { exact: true })).toBeVisible();
+  expect(sent).toEqual({ fields: { payoff: "Twice.", n: 4 }, score: null, note: "" });
+});
