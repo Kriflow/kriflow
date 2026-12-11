@@ -147,7 +147,7 @@ def test_the_shipped_list_pins_each_default_package_at_its_release_tag() -> None
         "blender_render": "blender_render-v1.1.0",
         "hyperframes_build": "hyperframes_build-v1.0.3",
         "hyperframes_render": "hyperframes_render-v1.0.3",
-        "meta": "meta-v1.3.1",
+        "meta": "meta-v1.5.1",
         "remotion_build": "remotion_build-v1.1.3",
         "remotion_render": "remotion_render-v1.4.0",
         "slack": "slack-v1.1.3",
