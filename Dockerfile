@@ -37,8 +37,8 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON=3.12.15 UV_PYTHON_PREFEREN
 # The shared libraries and fonts a package's headless browser needs (a package installs the
 # browser itself, ADR 0026); bubblewrap, socat and ripgrep for the OS sandbox every connector
 # process and a Build Session's Bash run in (ADRs 0018, 0021), which the `sandbox` service of
-# compose.yaml starts; the GL loaders a browser on a GPU finds the driver through (README, GPU
-# renders); libsm6 (and libice6), the only libraries Blender's linux build needs that the rest
+# compose.yaml starts; the GL loaders a browser on a GPU finds the driver through (docs/deployment.md,
+# GPU renders); libsm6 (and libice6), the only libraries Blender's linux build needs that the rest
 # do not bring (issue 401); git, to clone a package installed from a git URL (issue 225); the font
 # cache made now, which a sandboxed browser cannot write; zstd, which tools/backup_data.py
 # compresses on every core with; libatomic1, which the node Playwright's Python driver ships

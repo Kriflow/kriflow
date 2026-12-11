@@ -1,6 +1,6 @@
 #!/bin/sh
 # Lets bubblewrap, and what it runs, make the user namespaces the connector sandbox needs on Ubuntu
-# 23.10 and later (README, The connector sandbox). Ubuntu gives an unconfined process's new user
+# 23.10 and later (docs/sandbox.md). Ubuntu gives an unconfined process's new user
 # namespace no capabilities (kernel.apparmor_restrict_unprivileged_userns), and from 25.04 its
 # bwrap-userns-restrict profile does the same to the namespace a sandboxed command makes, which
 # sandbox-runtime's seccomp helper needs. This profile replaces that one and grants bwrap `userns`,

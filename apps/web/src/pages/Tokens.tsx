@@ -79,7 +79,7 @@ export function Tokens({ Row }: { Row: (p: { title: string; about: string; child
               <pre className="mono" data-testid="new-token">
                 {made}
               </pre>
-              <span className="faint">Send it as Authorization: Bearer, as the README's Sign-in section shows for Claude Code.</span>
+              <span className="faint">Send it as Authorization: Bearer, as docs/sign-in.md in the repository shows for Claude Code.</span>
             </div>
           )}
           {tokens === null ? (

@@ -1,4 +1,4 @@
-"""Back up the `data` volume slim (README, Deployment, Backups): run only when a deploy changes
+"""Back up the `data` volume slim (docs/deployment.md, Backups): run only when a deploy changes
 stored data, keep the newest 3.
 
     python3 tools/backup_data.py LABEL [--dest /backups/swarmify] [--keep 3] [--dry-run]
