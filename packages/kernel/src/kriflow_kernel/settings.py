@@ -34,7 +34,7 @@ OPERATOR = (
     "VAPID_SUBJECT",
     "WEB_DIST",
 )
-"""The settings an operator, compose or a script sets by name (README, Settings)."""
+"""The settings an operator, compose or a script sets by name (docs/deployment.md)."""
 
 
 def setting(suffix: str, default: str = "", env: Mapping[str, str] = os.environ) -> str:

@@ -94,7 +94,9 @@ def _source(source: str) -> str:
     url = urlsplit(source)
     if url.scheme == "https":
         if url.username or url.password:
-            raise PackError("no credentials in the URL: pass the token apart (README, Skill Packs)")
+            raise PackError(
+                "no credentials in the URL: pass the token apart (docs/learning.md, Skill Packs)"
+            )
         return source
     if url.scheme or not Path(source).is_absolute() or not Path(source).is_dir():
         raise PackError(f"a pack installs from an https git URL or an absolute folder: {source}")

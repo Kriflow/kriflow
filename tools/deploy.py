@@ -1,4 +1,4 @@
-"""Deploy the box from its checkout (README, Deployment), safe to run at any time:
+"""Deploy the box from its checkout (docs/deployment.md), safe to run at any time:
 
     python3 tools/deploy.py [--backup LABEL] [--seconds N] [--cut]
     python3 tools/deploy.py --web-only

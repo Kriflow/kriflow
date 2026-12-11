@@ -1,5 +1,5 @@
 # The same file on the Mac and on a Debian VM: `docker compose up -d --build`, settings in `.env`
-# next to it (README, Deployment). `web` serves the skin and proxies /api to `api`, so a UI-only
+# next to it (docs/deployment.md). `web` serves the skin and proxies /api to `api`, so a UI-only
 # change rebuilds and restarts only `web`. api and graph-writer share the one `data` volume.
 
 # Pinned, never the folder's name: it names the `swarmify_data` volume the app's data lives on,
@@ -39,7 +39,7 @@ services:
     # event streams (a phone with the app open) are cut after 5 s on a stop, never waited on, so
     # the drain below runs.
     command: ["uvicorn", "--factory", "kriflow_api.main:create_app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]
-    # A stop drains (README, Deployment): stages at work finish for up to KRIFLOW_DRAIN_SECONDS
+    # A stop drains (docs/deployment.md): stages at work finish for up to KRIFLOW_DRAIN_SECONDS
     # (20 min) first. Keep this a minute over it, or Docker kills the drain.
     stop_grace_period: 21m
     depends_on:
@@ -58,14 +58,14 @@ services:
       KRIFLOW_INTERNAL_URL: http://api:8000
       KRIFLOW_GRAPH_WRITER: external
       KRIFLOW_DRAIN_SECONDS: ${KRIFLOW_DRAIN_SECONDS:-${SWARMIFY_DRAIN_SECONDS:-1200}}
-      # The operator's sign-in password (README, Sign-in), required, see entrypoint.
+      # The operator's sign-in password (docs/sign-in.md), required, see entrypoint.
       KRIFLOW_PASSWORD: ${KRIFLOW_PASSWORD:-${SWARMIFY_PASSWORD:-}}
       KRIFLOW_BASE_URL: ${KRIFLOW_BASE_URL:-${SWARMIFY_BASE_URL:-http://localhost:8000}}
-      # The folders a package installed from a local path must be in (README, Connector Packages)
+      # The folders a package installed from a local path must be in (docs/connectors.md, Connector Packages)
       KRIFLOW_PACKAGE_SOURCES: ${KRIFLOW_PACKAGE_SOURCES:-${SWARMIFY_PACKAGE_SOURCES:-}}
-      # Resource Slot counts, as gpu=1,seat=2 (README, Resources); one Slot each when blank.
+      # Resource Slot counts, as gpu=1,seat=2 (docs/sandbox.md, Resources); one Slot each when blank.
       KRIFLOW_RESOURCES: ${KRIFLOW_RESOURCES:-${SWARMIFY_RESOURCES:-}}
-      # Web Push (README, Push notifications); blank makes a pair once in /data/vapid.json.
+      # Web Push (docs/notifications.md, Push notifications); blank makes a pair once in /data/vapid.json.
       KRIFLOW_VAPID_PUBLIC_KEY: ${KRIFLOW_VAPID_PUBLIC_KEY:-${SWARMIFY_VAPID_PUBLIC_KEY:-}}
       KRIFLOW_VAPID_PRIVATE_KEY: ${KRIFLOW_VAPID_PRIVATE_KEY:-${SWARMIFY_VAPID_PRIVATE_KEY:-}}
       KRIFLOW_VAPID_SUBJECT: ${KRIFLOW_VAPID_SUBJECT:-${SWARMIFY_VAPID_SUBJECT:-}}
@@ -116,7 +116,7 @@ services:
       - { type: volume, source: data, target: /data/pnpm-store, volume: { subpath: pnpm-store } }
       - { type: volume, source: data, target: /data/sandbox, volume: { subpath: sandbox } }
       # The shared skills a world's skills folder links into, and the Skill Pack installs a world
-      # pins (README, Skill Packs): a Build Session reads them, scripts included, and writes
+      # pins (docs/learning.md, Skill Packs): a Build Session reads them, scripts included, and writes
       # neither. A session's sandbox still allows only the packs its own world pins.
       - { type: volume, source: data, target: /data/skills, read_only: true, volume: { subpath: skills } }
       - { type: volume, source: data, target: /data/skill-packs, read_only: true, volume: { subpath: skill-packs } }

@@ -69,7 +69,7 @@ CAPABILITIES = (
 OLDEST_CONTRACT = 1
 """The oldest Package Contract this core still runs; raising it drops packages (an ADR)."""
 NEWEST_CONTRACT = 3
-"""The newest Package Contract this core knows: raised, with a line in the README's Package
+"""The newest Package Contract this core knows: raised, with a line in docs/connectors.md's Package
 contracts, by any change to what a package may declare or answer."""
 FIELD_TYPES = ("string", "text", "number", "integer", "boolean", "choice", "url", "path", "oauth")
 _PYTHON = {"string": str, "text": str, "url": str, "path": str, "choice": str}

@@ -27,7 +27,7 @@ SPEC = Path("/var/run/cdi/nvidia.yaml")
 OUT = Path(__file__).resolve().parents[1] / "compose.gpu.yaml"
 HEADER = """\
 # Written by tools/gpu_compose.py from the NVIDIA Container Toolkit's CDI spec: the host's GPU for
-# the sandbox (README, Deployment, GPU renders), nothing under /proc. Host-specific; write it
+# the sandbox (docs/deployment.md, GPU renders), nothing under /proc. Host-specific; write it
 # again after a driver update.
 """
 

@@ -1,4 +1,4 @@
-# A fixture Connector Package declaring every Manifest section (README, Connector Packages).
+# A fixture Connector Package declaring every Manifest section (docs/connectors.md, Connector Packages).
 name = "echo"
 version = "1.0.0"
 label = "Echo"
