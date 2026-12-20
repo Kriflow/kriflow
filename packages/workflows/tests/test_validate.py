@@ -97,6 +97,13 @@ def test_connector_inputs_must_be_produced_by_an_earlier_stage() -> None:
     assert rules(WorkflowModel("w", [child, upload]), wf_c=[]) == []
 
 
+def test_a_gate_leaves_decision_md_for_a_later_stage() -> None:
+    script = SwarmStage("script", "g", "d", produces=["script.md"])
+    pick = ConnectorStage("pick", "remotion_render", inputs=["script.md", "decision.md"])
+    assert rules(WorkflowModel("w", [script, GATE, pick])) == []
+    assert rules(WorkflowModel("w", [script, pick, GATE])) == [("input_not_produced", "pick")]
+
+
 def test_every_one_of_several_inputs_must_be_produced_by_an_earlier_stage() -> None:
     script = SwarmStage("script", "g", "d", produces=["script.md"])
     voice = ConnectorStage("voice", "remotion_render", input="script.md", output="timings.json")

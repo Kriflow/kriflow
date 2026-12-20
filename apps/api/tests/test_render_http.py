@@ -283,6 +283,19 @@ def test_input_is_the_newest_run_file_of_that_name(tmp_path: Path) -> None:
     assert (tmp_path / "assets").is_dir()  # a world older than its assets folder gets one
 
 
+def test_a_gates_decision_is_an_input_and_its_newest_answer_wins(tmp_path: Path) -> None:
+    run = _run("draft", "review", "pick")
+    gate = tmp_path / "runs/run_1/stage_1"
+    gate.mkdir(parents=True)
+    (gate / "decision.md").write_text("first")
+    config = with_files(tmp_path, run, "stage_2", {"inputs": ["decision.md"]})
+    assert Path(config["params"]["input_paths"][0]).read_text() == "first"
+    os.utime(gate / "decision.md", (1, 1))
+    (gate / "decision-2.md").write_text("again")  # the gate answered after a send-back
+    config = with_files(tmp_path, run, "stage_2", {"inputs": ["decision.md"]})
+    assert Path(config["params"]["input_paths"][0]).read_text() == "again"
+
+
 def test_an_input_no_earlier_stage_left_fails_clearly(tmp_path: Path) -> None:
     with pytest.raises(ConnectorError, match="no earlier stage of this run left a file named"):
         with_files(tmp_path, _run("draft", "render"), "stage_1", {"input": "script.md"})

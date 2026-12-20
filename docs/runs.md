@@ -188,6 +188,9 @@ decision is a markdown artifact with frontmatter in the stage folder,
 The newest decision of each gate (its choice, the artifact it names and the note) is required
 reading in the planner's and every worker's prompt of each later swarm stage; a gate whose newest
 decision is a send-back is left out until it decides again.
+A gate leaves `decision.md` as an artifact a later connector stage may take: `inputs: [..., decision.md]`
+passes the check, and at run time resolves to the gate's newest answer (a gate answered again
+writes `decision-2.md` and so on beside the first, and the newest of them is the input).
 `POST /api/runs/<id>/pause`, `/resume` and `/abort` act on the run; a pause lands at once at a gate.
 Mid swarm or retro stage, pause and abort stop every agent at its next step, like a spent Budget:
 a paused stage goes back to pending and runs again on resume, its agents resuming their sessions;

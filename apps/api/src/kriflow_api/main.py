@@ -518,6 +518,9 @@ def run_file(world_folder: Path, run: Run, name: str) -> Path:
     if Path(name).name != name or name in ("", ".", ".."):
         raise ConnectorError(f"input must be a bare file name, got '{name}'")
     found = [p for p in (world_folder / "runs" / run.id).rglob(name) if p.is_file()]
+    if name == "decision.md":  # a gate answered again writes decision-<n>.md beside it
+        again = (world_folder / "runs" / run.id).rglob("decision-*.md")
+        found += [p for p in again if p.is_file() and p.stem.removeprefix("decision-").isdigit()]
     if not found:
         raise ConnectorError(f"no earlier stage of this run left a file named '{name}'")
     return max(found, key=lambda p: p.stat().st_mtime)

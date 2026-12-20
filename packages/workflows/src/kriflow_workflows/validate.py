@@ -237,7 +237,8 @@ def validate(
                 produced.add("items.json")
             for name in stage.take:
                 swarm_made.pop(name, None)
-        # gates produce a decision, which no stage declares as input
+        elif isinstance(stage, GateStage):
+            produced.add("decision.md")  # the gate's answer, written in its stage folder
 
     me = workflow_id or ""
     graph: dict[str, Sequence[str]] = dict(references)
