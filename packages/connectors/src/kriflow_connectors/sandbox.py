@@ -59,6 +59,7 @@ card. Kept for one release (ADR 0030)."""
 REGISTRIES = {
     "uv": ["pypi.org", "files.pythonhosted.org"],
     "npm": ["registry.npmjs.org"],
+    "bun": ["registry.npmjs.org"],
     "container": [],
 }
 """What an install step reaches by its runtime (ADR 0026); a Manifest adds `install_network`."""

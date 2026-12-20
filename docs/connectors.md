@@ -134,9 +134,13 @@ Manifest, copies the folder to
 `<data dir>/packages/<name>/<version>/` and runs its `install` step there in the connector sandbox
 with a bare environment (PATH and uv's Python, none of Kriflow's keys), so its dependencies land
 beside it: it writes only that folder and reaches only its runtime's registry (PyPI for `uv`, npm
-for `npm`) and the hosts `permissions.install_network` adds. A package of this repository shares
-uv's and npm's caches; any other starts with empty ones, so it cannot plant a poisoned download
-for the next install. An invalid Manifest is refused with a 422 naming the field (`config[1].options: ...`); a
+for `npm` and `bun`) and the hosts `permissions.install_network` adds. A package of this repository shares
+uv's, npm's and Bun's caches; any other starts with empty ones, so it cannot plant a poisoned download
+for the next install. A Bun package installs with `install = ["bun", "install", "--frozen-lockfile"]`
+beside its `bun.lock`, and its `command` names `bun` (`["bun", "server.ts"]`): Bun is in the
+image (the version `mise.toml` pins, its checksum checked at build), and natively the one on
+PATH, as Node is. Its shared cache is `BUN_INSTALL_CACHE_DIR` (`/data/sandbox/cache/bun` in
+Docker), else `~/.bun/install/cache`. An invalid Manifest is refused with a 422 naming the field (`config[1].options: ...`); a
 version already installed, or a failing step, is refused with its reason, and nothing new is
 left behind. `.swarmify-install.json`, written last, records the install (its `source` and
 `installed_at`, and for git its `ref` and `commit`); a version folder without it does not count. `GET /api/packages` lists every
@@ -187,8 +191,8 @@ Default packages (ADR 0023, issues 213 and 585): `python_script`, the core's own
 (`packages/connectors/src/kriflow_connectors/defaults.toml`) is the packages repository's git
 URL, Kriflow/packages, and one release tag per package (`youtube-v1.6.1`, as
 `<name>-v<version>`). On startup each listed version not installed yet is installed from git at
-its tag, from its folder, trusted as the core's own (no permission review) and sharing uv's and
-npm's caches; a version already installed is never fetched, so a start with every listed version
+its tag, from its folder, trusted as the core's own (no permission review) and sharing uv's,
+npm's and Bun's caches; a version already installed is never fetched, so a start with every listed version
 installed makes no network call. Moving a default to a new release is a one-line change of its
 `ref` in a core pull request; an install never upgrades a package by itself.
 `KRIFLOW_DEFAULT_PACKAGES` names another list of the same shape: an offline box or a
@@ -237,7 +241,7 @@ input_types = ["line"]            # the declared type of each input, by position
 world_types = "echo_types"        # a tool answering its types for one world; needs [types]
 
 # Running
-runtime = "uv"                    # uv | npm | container
+runtime = "uv"                    # uv | npm | bun | container
 command = ["uv", "run", "server.py"]   # how to start its MCP server; or url = "https://..."
 install = ["uv", "sync"]          # optional, run in the installed folder
 health = "echo_health"            # optional tool answering {"checks": [...]}

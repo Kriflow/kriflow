@@ -158,6 +158,8 @@ _RUNTIMES = {
     "npx": "npm",
     "node": "npm",
     "npm": "npm",
+    "bun": "bun",
+    "bunx": "bun",
     "docker": "container",
     "podman": "container",
 }
@@ -204,7 +206,7 @@ def _ask(connector: Connector, config: dict[str, Any], why: str) -> str:
 
 DOMAIN = re.compile(r"^(\*\.)?[a-z0-9.-]+(:\d+)?$")
 """A network permission, as the Manifest's: `api.example.com`, `*.example.com`, `host:8080`."""
-FETCHERS = {"npx": "npm", "uvx": "uv"}
+FETCHERS = {"npx": "npm", "uvx": "uv", "bunx": "bun"}
 """Commands that fetch the server they start from their runtime's registry first."""
 
 

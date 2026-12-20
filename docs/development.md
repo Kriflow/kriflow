@@ -3,8 +3,8 @@
 ## Setup
 
 1. Install [mise](https://mise.jdx.dev): `brew install mise`, then activate it in your shell
-   (`echo 'eval "$(mise activate zsh)"' >> ~/.zshrc`). mise installs the pinned Python, Node, uv
-   and pnpm from `mise.toml`; nothing else is needed globally.
+   (`echo 'eval "$(mise activate zsh)"' >> ~/.zshrc`). mise installs the pinned Python, Node, uv,
+   pnpm and Bun from `mise.toml`; nothing else is needed globally.
 2. `mise install` installs the toolchains.
 3. `mise run install` installs Python and web dependencies (the connector sandbox's launcher
    among them) and Playwright's Chromium.

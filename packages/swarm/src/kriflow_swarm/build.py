@@ -5,11 +5,11 @@ network domains; the core knows nothing of what it builds.
 Swarm agents have no shell. A build session does, inside its build folder only: the Agent SDK's OS
 sandbox (Seatbelt on macOS, bubblewrap on Linux) runs every Bash command with no way out
 (`allowUnsandboxedCommands: false`, `failIfUnavailable`), writes limited to the build folder, the
-npm cache, the pnpm store, a uv cache and a temp folder of its own, reads of the data directory
-and of the Claude Code config folder (every session's transcripts and tool-results, the login)
-denied except those, the stage's own world (its read-only `assets/` included), the Skill Packs
-that world pins (`packs`, read-only, scripts included) and the install of the package it renders
-with (`installs`, read-only, its programs runnable), and network limited to the domains the
+npm cache, the pnpm store, a uv cache, a Bun cache and a temp folder of its own, reads of the data
+directory and of the Claude Code config folder (every session's transcripts and tool-results, the
+login) denied except those, the stage's own world (its read-only `assets/` included), the Skill
+Packs that world pins (`packs`, read-only, scripts included) and the install of the package it
+renders with (`installs`, read-only, its programs runnable), and network limited to the domains the
 package declares (`permissions.network`). The PreToolUse hooks enforce the same path rules on the
 file tools, so a sandbox that is off or misconfigured still cannot write outside the folder or read
 the data directory's `.env`; for Bash they refuse an unsandboxed command and, as a tripwire, one
@@ -161,17 +161,19 @@ def sandbox(
     domains: Sequence[str] = (),
     store: Path | None = None,
     uv: Path | None = None,
+    bun: Path | None = None,
 ) -> dict[str, Any]:
     """The session's SandboxSettings. `secrets` are the connector key names to unset, `domains`
     the only hosts its Bash may reach (the package's `permissions.network`), `store` the shared
     pnpm store (`pnpm_env`), `uv` the cache `uv run` writes a script's dependencies to
-    (`UV_CACHE_DIR`): the sessions' own, never the one package installs trust. The installs a
+    (`UV_CACHE_DIR`) and `bun` Bun's install cache (`BUN_INSTALL_CACHE_DIR`): the sessions'
+    own, never the ones package installs trust. The installs a
     session may read come from `lend`, which `Swarm.build` applies, so the two never drift."""
     build, world_folder, data_dir, cache = (
         p.resolve() for p in (build, world_folder, data_dir, cache)
     )
     shared = [str(cache), *([str(store.resolve()), str(PNPM_LOCKS.resolve())] if store else [])]
-    shared += [str(uv.resolve())] if uv else []
+    shared += [str(p.resolve()) for p in (uv, bun) if p]
     return {
         "enabled": True,
         "failIfUnavailable": True,

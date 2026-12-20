@@ -54,6 +54,7 @@ services:
       # The caches this repository's packages install with, where the sandbox service sees them
       UV_CACHE_DIR: /data/sandbox/cache/uv
       npm_config_cache: /data/npm-cache
+      BUN_INSTALL_CACHE_DIR: /data/sandbox/cache/bun
       # Where a connector process reaches the api (a remote approver's MCP calls), from `sandbox`.
       KRIFLOW_INTERNAL_URL: http://api:8000
       KRIFLOW_GRAPH_WRITER: external
