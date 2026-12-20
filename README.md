@@ -22,7 +22,7 @@ Claude Code logged in on the machine, since agent sessions run on your Claude su
 
 ```sh
 git clone https://github.com/Kriflow/kriflow && cd kriflow
-mise install          # pinned Python, Node, uv and pnpm from mise.toml
+mise install          # pinned Python, Node, uv, pnpm and Bun from mise.toml
 mise run install      # Python and web dependencies, Playwright's Chromium
 mise run dev          # API on :8000, web on http://localhost:5173
 ```

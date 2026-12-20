@@ -138,7 +138,7 @@ SCHEMA: dict[str, Any] = {
         "input_types": {"type": "array", "items": {"type": "string"}},
         "world_types": {"type": "string", "pattern": _TOOL},
         # Running
-        "runtime": {"enum": ["uv", "npm", "container"]},
+        "runtime": {"enum": ["uv", "npm", "bun", "container"]},
         "command": {**_strings, "minItems": 1},
         "url": {"type": "string", "pattern": _URL},
         "install": {**_strings, "minItems": 1},
@@ -719,7 +719,7 @@ def write_manifest(manifest: dict[str, Any]) -> str:
 
 
 def _install_env() -> dict[str, str]:
-    """What the install step sees of the app's environment: enough to find uv, npm and Python,
+    """What the install step sees of the app's environment: enough to find uv, npm, Bun and Python,
     and none of the app's own variables (no keys, no VIRTUAL_ENV pointing at Kriflow's venv).
     Its HOME and TMPDIR are its own scratch folder (sandbox.py)."""
     keep = ("PATH", "LANG", "UV_PYTHON", "UV_PYTHON_INSTALL_DIR", "UV_PYTHON_PREFERENCE")
@@ -729,16 +729,17 @@ def _install_env() -> dict[str, str]:
 
 @functools.cache
 def _caches() -> dict[str, Path]:
-    """uv's and npm's own caches, by the variable that points an install step at them: where
-    `UV_CACHE_DIR` and `npm_config_cache` say, as in Docker, where both are in the volume the
-    sandbox service shares."""
+    """uv's, npm's and Bun's own caches, by the variable that points an install step at them:
+    where `UV_CACHE_DIR`, `npm_config_cache` and `BUN_INSTALL_CACHE_DIR` say, as in Docker, where
+    all are in the volume the sandbox service shares."""
     try:
         uv = subprocess.run(["uv", "cache", "dir"], capture_output=True, text=True, timeout=30)
         found = {"UV_CACHE_DIR": Path(uv.stdout.strip())} if uv.returncode == 0 else {}
     except (OSError, subprocess.TimeoutExpired):
         found = {}
     npm = os.environ.get("npm_config_cache") or Path.home() / ".npm"
-    return {**found, "npm_config_cache": Path(npm)}
+    bun = os.environ.get("BUN_INSTALL_CACHE_DIR") or Path.home() / ".bun/install/cache"
+    return {**found, "npm_config_cache": Path(npm), "BUN_INSTALL_CACHE_DIR": Path(bun)}
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -929,10 +930,10 @@ class Packages:
         its `subfolder`, when given) to `<root>/<name>/<version>/` and run its install step
         there. `approved`, the permissions the operator approved, must hold every one it
         declares, or nothing of it runs; None for this repository's own packages and local
-        ones, which Kriflow trusts. `shared_caches` lets its install step share uv's and npm's
-        caches as this repository's own packages do: for a default from the Default List. Raises
-        ManifestError for a bad Manifest, InstallError when a permission is not approved, the
-        version is installed already or the step fails; either way nothing new is left
+        ones, which Kriflow trusts. `shared_caches` lets its install step share uv's, npm's and
+        Bun's caches as this repository's own packages do: for a default from the Default List.
+        Raises ManifestError for a bad Manifest, InstallError when a permission is not approved,
+        the version is installed already or the step fails; either way nothing new is left
         behind."""
         with self._fetched(source, commit or ref, subfolder) as (folder, resolved):
             record = {"source": record_as or source}
@@ -982,7 +983,7 @@ class Packages:
     def _run_install(self, manifest: dict[str, Any], target: Path, ours: bool) -> None:
         """The install step, in the sandbox (ADR 0021): it writes only its version folder and
         reaches only its runtime's registries and the hosts `permissions.install_network`
-        names. A package of this repository (`ours`) also uses uv's and npm's own caches; any
+        names. A package of this repository (`ours`) also uses uv's, npm's and Bun's caches; any
         other starts with empty ones of its own, so it cannot plant a poisoned download for the
         next install. What the sandbox blocked is logged, and said in the error when it fails."""
         name, step = manifest["name"], manifest["install"]

@@ -750,11 +750,13 @@ def create_app(
             world = world_svc.get(run.world_id)
             load_skills(run)  # the pinned Skill Packs' links are what the sandbox reads below
             cache, store = root / "npm-cache", root / "pnpm-store"
-            # uv's cache for the sessions' scripts (`uv run --with ...`): beside the one package
-            # installs use and apart from it, so a session cannot plant a wheel an install trusts
+            # uv's cache for the sessions' scripts (`uv run --with ...`) and Bun's for their
+            # `bun install`: beside the ones package installs use and apart from them, so a
+            # session cannot plant a download an install trusts
             uv_cache = root / "sandbox/cache/uv-builds"
+            bun_cache = root / "sandbox/cache/bun-builds"
             build.sweep(tmp.parent, tmp)
-            for made_here in (store, build.PNPM_LOCKS, uv_cache):
+            for made_here in (store, build.PNPM_LOCKS, uv_cache, bun_cache):
                 made_here.mkdir(mode=0o700, parents=True, exist_ok=True)
             secrets = registry.secret_names(run.world_id) + [
                 "KRIFLOW_PASSWORD",
@@ -805,7 +807,7 @@ def create_app(
                     # lent to this stage fills which of their requests in this world
                     packs=learning_svc.brief_lines(run.world_id, [*named, *lent]),
                     sandbox=build.sandbox(
-                        project, folder, root, cache, secrets, domains, store, uv_cache
+                        project, folder, root, cache, secrets, domains, store, uv_cache, bun_cache
                     ),
                     installs=installs,
                     servers=servers,
@@ -816,6 +818,7 @@ def create_app(
                         **dict.fromkeys(set(secrets) - set(build.MODEL_CREDENTIALS), ""),
                         "npm_config_cache": str(cache),
                         "UV_CACHE_DIR": str(uv_cache),
+                        "BUN_INSTALL_CACHE_DIR": str(bun_cache),
                         **build.pnpm_env(store),
                     },
                     data_dir=root,

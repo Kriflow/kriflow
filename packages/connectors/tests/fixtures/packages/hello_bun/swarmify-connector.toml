@@ -1,0 +1,11 @@
+# A fixture Bun package (runtime = "bun"): its install step is Bun's, from its lockfile, and its
+# postinstall runs index.ts with the dependency the install linked, writing installed.txt.
+name = "hello_bun"
+version = "1.0.0"
+label = "Hello Bun"
+about = "Greets with Bun. A fixture."
+kind = "tool"
+stage_types = ["connector"]
+runtime = "bun"
+command = ["bun", "index.ts"]
+install = ["bun", "install", "--frozen-lockfile"]

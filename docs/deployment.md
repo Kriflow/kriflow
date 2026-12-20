@@ -11,7 +11,8 @@ connector process (see below) with the folders of it they use. The compose proje
 which a package's own compose file joins for the Services it runs (its README says how). The skin has its own image, so a UI-only change rebuilds and
 restarts only `web`: runs in the api (an agent session, a Build Session) carry on. One image
 serves `api` and `graph-writer`. It holds the runtimes packages install with, uv's Python and
-Node with `npm` and `npx`, and nothing a single package needs (ADR 0026): a package's install
+Node with `npm` and `npx`, Bun with `bunx` (a pinned release, its sha256 checked at build), and
+nothing a single package needs (ADR 0026): a package's install
 step fetches its own dependencies, a headless browser included, into `/data/packages`. Beside
 them are the shared libraries and fonts such a browser needs, `libsm6` (with `libice6`), the only
 libraries a package's unpacked Blender linux build links against that the image would otherwise

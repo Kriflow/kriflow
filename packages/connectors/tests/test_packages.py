@@ -8,8 +8,16 @@ from pathlib import Path
 
 import pytest
 
+import kriflow_connectors.packages as packages_module
 from kriflow_connectors import InstallError, ManifestError, Packages, read_manifest
-from kriflow_connectors.packages import ICON_BYTES, MANIFEST, NEW_MANIFEST, RECORD, check_manifest
+from kriflow_connectors.packages import (
+    ICON_BYTES,
+    MANIFEST,
+    NEW_MANIFEST,
+    RECORD,
+    check_manifest,
+    permissions,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 INVALID = sorted((FIXTURES / "manifests").glob("*.toml"))
@@ -128,6 +136,42 @@ def test_installing_from_a_repo_folder_copies_it_by_name_and_version_and_runs_it
     )
     assert (package.state, package.source, package.problem) == ("installed", "packages/echo", None)
     assert packages.list() == [package]
+
+
+def test_a_bun_package_declares_its_runtime_and_installs_from_the_npm_registry() -> None:
+    manifest = read_manifest(FIXTURES / "packages/hello_bun")
+    assert manifest["runtime"] == "bun"
+    assert "install_network: registry.npmjs.org" in permissions(manifest)
+
+
+@pytest.mark.skipif(not shutil.which("bun"), reason="no bun on PATH")
+def test_a_bun_package_installs_from_its_lockfile_in_the_sandbox_sharing_the_cache_if_ours(
+    packages: Packages, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`bun install --frozen-lockfile` in the sandbox: a package of this repository is pointed at
+    the shared Bun cache, any other at none (its own, in its scratch HOME), and a lockfile that
+    no longer matches package.json fails the install."""
+    shared = tmp_path / "bun-cache"
+    monkeypatch.setattr(packages_module, "_caches", lambda: {"BUN_INSTALL_CACHE_DIR": shared})
+    packages.install("packages/hello_bun")
+    said = (packages.root / "hello_bun/1.0.0/installed.txt").read_text().splitlines()
+    assert said[0].startswith("hello from bun ") and said[1:] == [str(shared)]
+    assert (packages.root / "hello_bun/1.0.0/node_modules/greet").exists()
+    packages.uninstall("hello_bun", "1.0.0")
+
+    theirs = tmp_path / "src/hello_bun"
+    shutil.copytree(FIXTURES / "packages/hello_bun", theirs)
+    packages.install(str(theirs))
+    said = (packages.root / "hello_bun/1.0.0/installed.txt").read_text().splitlines()
+    assert said[0].startswith("hello from bun ") and said[1:] in ([], [""])
+    packages.uninstall("hello_bun", "1.0.0")
+
+    stale = json.loads((theirs / "package.json").read_text())
+    stale["dependencies"]["other"] = "file:./greet"
+    (theirs / "package.json").write_text(json.dumps(stale))
+    with pytest.raises(InstallError, match=r"install step `bun install --frozen-lockfile` failed"):
+        packages.install(str(theirs))
+    assert not (packages.root / "hello_bun").exists()
 
 
 def test_a_version_installs_once(packages: Packages) -> None:

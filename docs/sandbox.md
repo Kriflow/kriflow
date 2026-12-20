@@ -33,14 +33,15 @@ sandboxed command any user namespace of its own.
   `permissions.folders` names, `{world}` being the world it runs for, and the folders its `path`
   Settings name and the links in them (read); and a scratch folder of its own, its HOME and
   TMPDIR. A local package (the add form's) may also use the folders its command names. The
-  runtimes it needs stay readable: Python, uv, Node and the folders on its PATH.
+  runtimes it needs stay readable: Python, uv, Node, Bun and the folders on its PATH.
 - Network: only the hosts `permissions.network` names and those of its Services' URLs, through
   the sandbox's proxy, which also decides localhost and private addresses (a Service on
   `localhost:8881` is reached through it when the Setting names it). `localhost` alone in
   `network` lets it bind and reach its own loopback servers, as Remotion's server and the browser
   rendering it. A Node command reaches the network through the proxy too, which Node does
   only from 22.21 (`NODE_USE_ENV_PROXY`): the sandbox refuses to start a command whose PATH
-  holds an older Node, which would fail every download with `ENOTFOUND`. A remote approver's
+  holds an older Node, which would fail every download with `ENOTFOUND`. Bun reads the proxy
+  from `HTTPS_PROXY` as it is. A remote approver's
   listener also reaches Kriflow's `/mcp/remote_approvals` (at
   `KRIFLOW_INTERNAL_URL`, else `KRIFLOW_BASE_URL`).
 - GPU: with `permissions.gpu`, on Linux, the GPU device files where the sandbox starts

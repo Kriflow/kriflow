@@ -122,12 +122,15 @@ The session's sandbox:
   them and the model's own credentials for every command. The world's skills are not loaded
   (Claude Code refuses writes inside a plugin's folder, and the build folder is in the world's).
 - `npm install` reuses one cache, `<data dir>/npm-cache`, so a run does not download everything.
-- The session's shell has what the image has: `node` with `npm`, `npx` and `pnpm`, `python3` and
-  `uv`, `git`, `rg`, and `ffmpeg` with `ffprobe` (Debian's build: libx264, aac and the usual
+- The session's shell has what the image has: `node` with `npm`, `npx` and `pnpm`, `bun` and
+  `bunx`, `python3` and `uv`, `git`, `rg`, and `ffmpeg` with `ffprobe` (Debian's build: libx264, aac and the usual
   filters). A script's Python dependencies come with `uv run --with <name> script.py`, or from
   the script's own inline `# /// script` list, into a uv cache the sessions keep to themselves
   (`<data dir>/sandbox/cache/uv-builds`); as with npm, the package index is reachable only when
   the package's `permissions.network` names it (`pypi.org`, `files.pythonhosted.org`).
+  `bun install` writes to a Bun cache the sessions keep to themselves too
+  (`<data dir>/sandbox/cache/bun-builds`, `BUN_INSTALL_CACHE_DIR`), writable as the npm cache is;
+  `registry.npmjs.org` in `permissions.network` lets it download.
 - In Docker the session's Claude CLI runs in the `sandbox` service (`KRIFLOW_SANDBOX_CLI`, see [Deployment](deployment.md#deployment)), where its sandbox can start; the api container cannot start one.
 
 Tests drive the builder with the scripted CLI (`apps/api/tests/test_build_session_http.py` with

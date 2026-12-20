@@ -1,0 +1,6 @@
+{
+  "name": "hello_bun",
+  "private": true,
+  "dependencies": { "greet": "file:./greet" },
+  "scripts": { "postinstall": "bun index.ts" }
+}

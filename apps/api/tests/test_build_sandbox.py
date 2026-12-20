@@ -254,6 +254,42 @@ def test_a_script_runs_with_its_dependencies_from_the_sessions_uv_cache(tmp_path
 
 
 @pytest.mark.skipif(
+    not (SANDBOX and shutil.which("node") and shutil.which("bun")), reason="no sandbox or bun"
+)
+def test_the_build_sessions_bun_installs_into_its_own_cache_and_runs_a_script(
+    tmp_path: Path,
+) -> None:
+    """`bun install` then `bun` in the session's sandbox: Bun's cache is the sessions' own
+    (`BUN_INSTALL_CACHE_DIR`), writable as the npm cache is, and a dependency from a local
+    tarball needs no network."""
+    data = tmp_path / "data"
+    world = data / "worlds/w"
+    folder, cache = world / "runs/r/video/build", data / "sandbox/cache/bun-builds"
+    folder.mkdir(parents=True)
+    cache.mkdir(parents=True)
+    (data / "npm-cache").mkdir()
+    dep = tmp_path / "dep"
+    dep.mkdir()
+    (dep / "package.json").write_text('{"name": "dep", "version": "1.0.0", "module": "index.ts"}')
+    (dep / "index.ts").write_text("export const answer = 42;\n")
+    tarball = tmp_path / "dep-1.0.0.tgz"
+    with tarfile.open(tarball, "w:gz") as tar:
+        tar.add(dep, "package")
+    (folder / "package.json").write_text(
+        json.dumps({"name": "b", "private": True, "dependencies": {"dep": f"file:{tarball}"}})
+    )
+    (folder / "main.ts").write_text('import { answer } from "dep";\nconsole.log(answer);\n')
+    rules = build.sandbox(folder, world, data, data / "npm-cache", [], bun=cache)["filesystem"]
+    rules["allowRead"].append(str(tarball.resolve()))
+    command = f"export BUN_INSTALL_CACHE_DIR={cache}; bun install 2>&1 && bun main.ts"
+    args = json.dumps([rules, str(folder.resolve()), command])
+    node = ["node", "--input-type=module", "-e", RUN % RUNTIME, args]
+    done = subprocess.run(node, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and done.stdout.endswith("42\n"), done.stdout + done.stderr
+    assert any(cache.iterdir())
+
+
+@pytest.mark.skipif(
     not (SANDBOX and shutil.which("node") and shutil.which("ffmpeg")), reason="no sandbox or ffmpeg"
 )
 def test_the_build_sessions_bash_cuts_and_measures_video_with_ffmpeg(tmp_path: Path) -> None:
