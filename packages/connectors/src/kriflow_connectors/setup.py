@@ -19,6 +19,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from kriflow_connectors import cache
 from kriflow_connectors.oauth import client_fields
 
 Values = dict[str, Any]
@@ -213,17 +214,15 @@ class SetupStore(PrivateJson):
 def cache_facts(
     manifest: dict[str, Any], version: str, tool: str, resolved: Values
 ) -> dict[str, Any]:
-    """What a Result Key reads of a package (ADR 0038): its name, its `[cache] epoch` in place
-    of its version when it declares one, and the values of the non-secret Settings its
-    `[cache] settings` lists; plus `cache`, the called tool's Cache Policy (`never` unless a
-    package of contract 5 or later declares the tool `pure`). A Credential never joins."""
-    cache = manifest.get("cache") or {}
+    """What a Result Key reads of a package (ADR 0038), as `cache` reads its Manifest: its
+    name, its `[cache] epoch` in place of its version when it declares one, and the values of
+    the non-secret Settings its `[cache] settings` lists; plus `cache`, the called tool's Cache
+    Policy. Below contract 5 none of it is declared. A Credential never joins."""
     declared = {f["key"]: f for f in fields(manifest)}
-    listed = [k for k in cache.get("settings") or [] if k in declared]
-    pure = manifest.get("contract", 1) >= 5 and cache.get(tool) == "pure"  # noqa: PLR2004
+    listed = [k for k in cache.settings(manifest) if k in declared]
     return {
         "name": manifest["name"],
-        "version": str(cache.get("epoch") or version),
+        "version": cache.key_identity({**manifest, "version": version}),
         "settings": {k: resolved.get(k) for k in listed if not secret(declared[k])},
-        "cache": "pure" if pure else "never",
+        "cache": cache.policy(manifest, tool),
     }

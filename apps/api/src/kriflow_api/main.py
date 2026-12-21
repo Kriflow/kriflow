@@ -90,6 +90,7 @@ from kriflow_connectors import (
 from kriflow_connectors import MIGRATIONS as CONNECTORS_MIGRATIONS
 from kriflow_connectors import Connector as ConnectorDef
 from kriflow_connectors import SqliteStorage as ConnectorStorage
+from kriflow_connectors import cache as connector_cache
 from kriflow_connectors import environment as files_params
 from kriflow_kernel import AGENT_TOOLS, Event, scrub, settings
 from kriflow_kernel import MIGRATIONS as KERNEL_MIGRATIONS
@@ -1270,7 +1271,7 @@ def create_app(
         manifest = called.manifest
         tool = str((stage.config.get("params") or {}).get("tool") or called.name)
         values: dict[str, Any] = {}
-        if (manifest.get("cache") or {}).get("settings"):
+        if connector_cache.settings(manifest):
             _, shared, own = registry.setup_values(run.world_id, called.name, called.version)
             values = setup.resolve(manifest, shared, own)
         return setup.cache_facts(manifest, called.version, tool, values)
