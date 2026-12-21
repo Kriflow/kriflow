@@ -121,6 +121,9 @@ def test_a_package_requesting_a_build_session_gets_one_then_its_tool_runs_on_the
     finish = [c for c in transport.calls if c[1] == "finish"]
     assert [(c[0], c[2]["site"], c[2]["tone"]) for c in finish] == [("sketch", str(build), "loud")]
     assert finish[0][2]["input_path"] == str(copy)
+    # the world's assets folder, as every connector call gets it (with_files), so a render
+    # reads the world's files (a Soundlib store, brand files) as its session's tools did
+    assert finish[0][2]["assets_path"] == str(tmp_path / "worlds" / w / "assets")
     assert [c[1] for c in transport.calls if c[0] == "sketch"] == ["finish"] + ["finish_status"] * 2
     call = client.get(f"/api/stages/{page_id}/call").json()
     assert (call["connector"], call["tool"], call["status"]) == ("sketch", "finish", "done")
