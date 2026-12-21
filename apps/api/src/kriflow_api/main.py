@@ -896,7 +896,7 @@ def create_app(
                 **{k: build_session.fill(v, values) for k, v in arguments.items()},
                 **{
                     k: params[k]
-                    for k in ("input_path", "output_path", "frontmatter")
+                    for k in ("input_path", "output_path", "frontmatter", "assets_path")
                     if k in params
                 },
             },
