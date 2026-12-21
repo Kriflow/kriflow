@@ -245,6 +245,7 @@ runtime = "uv"                    # uv | npm | bun | container
 command = ["uv", "run", "server.py"]   # how to start its MCP server; or url = "https://..."
 install = ["uv", "sync"]          # optional, run in the installed folder
 health = "echo_health"            # optional tool answering {"checks": [...]}
+preflight = "echo_ready"          # contract 5, optional: answers as health, called at run start
 
 capabilities = ["check"]          # publish | outcomes | build_session | check | remote_approvals | templates
 # primary_metric = "views"        # with the outcomes capability
@@ -320,7 +321,26 @@ install_network = ["downloads.example.org"]         # hosts its install step rea
 gpu = true                        # the host's GPU, for a browser rendering 3D (GPU renders)
 resources = ["seat"]              # Resources whose Slots its processes take (the sandbox's)
 hold = ["seat"]                   # Resources the core holds a Slot of around each stage call
+
+[cache]                           # contract 5 (ADR 0038): reusing its tools' results
+echo = "pure"                     # per tool: "pure" (its result may be Reused) or "never", the default
+echo_post = "never"
+reads = ["soundlib"]              # world asset folders its pure tools read; fingerprints join the key
+settings = ["endpoint"]           # non-secret [[config]] keys that change output; values join the key
+epoch = "0.9.0"                   # keys use this version: results equal what 0.9.0 made
+session_epoch = "0.9.0"           # a build package's Build Session key, else as epoch (or version)
+effect = ["echo_post"]            # tools with an outward effect: never Reused, never pure
+paid = ["echo"]                   # tools that spend money: their results are kept 90 days
 ```
+
+A `pure` tool writes only into its stage's folder (its output, sidecar, `also` files and any
+working files there, which the Result Store records whole), nothing to Owned Folders, world
+assets or other stages, and reads world assets only from `reads`; a tool that cannot keep that
+is `never`. A package's tests check it with
+`kriflow_connectors.cache.pure_writes(world, output_path, call)`, which answers every file of the
+world the call wrote, changed or removed outside its stage's folder. `kriflow_connectors.cache` also reads the rest for the core: `policy`,
+`key_identity`, `session_identity`, `effect`, `paid`, `reads`, `settings` and `preflight`.
+Below contract 5 every tool is `never` and keys use the version.
 
 The full fixture is `packages/connectors/tests/fixtures/packages/echo`, and every rule has an
 invalid fixture beside it in `fixtures/manifests`.
@@ -332,7 +352,7 @@ tools the core calls and the answers it reads, and what a package's process is g
 runs a range of contracts, oldest to newest (`OLDEST_CONTRACT` and `NEWEST_CONTRACT` in
 `kriflow_connectors/packages.py`). A Manifest's `contract` is checked before anything else of
 it, so a package outside the range is refused for that, not for a field this Kriflow does not
-know yet: "{name} {version} needs package contract {N}, and this Kriflow runs contracts 1 to 4.
+know yet: "{name} {version} needs package contract {N}, and this Kriflow runs contracts 1 to 5.
 Update Kriflow first, or install an older {name}." (or, below the oldest, "... was written for
 package contract {N} ... Install a newer {name}."). The refusal shows at review and install
 (422), for a default at startup (logged), on the installed list (`invalid` with that
@@ -350,6 +370,7 @@ breaking change that needs an ADR.
 | 2 | 2026-11-22 | World Logins: the Manifest's `[login] accepts`, `SWARMIFY_LOGIN_FILE` and the `SWARMIFY_LOGIN_*` values, the saved session file, Person Checks through `asks/`, `login_result` in a tool answer; and `SWARMIFY_STAGE_DIR`, the stage's folder, for every process started for a stage. |
 | 3 | 2026-11-22 | The Manifest may be named `kriflow-connector.toml` (a folder with both names is refused), and every variable the core gives a package process also comes as `KRIFLOW_*` with the same value: `KRIFLOW_RUN_ID`, `_RUN_ROOT`, `_STAGE_ID`, `_STAGE_DIR`, `_ASSETS`, `_RESOURCE_<NAME>` and `_SLOTS`, `_GPU_LOCK`, `_MCP_URL`, `_API_TOKEN`, `_LOGIN_FILE` and the `KRIFLOW_LOGIN_*` values. The `SWARMIFY_*` names stay, forever. |
 | 4 | 2026-12-20 | An `[[outputs]]` entry may say `also = [...]`: the files its tool leaves beside the stage's output, which the workflow check counts as made by that stage, so a later stage may name them as inputs. |
+| 5 | 2026-12-21 | The Manifest may declare `[cache]` (each tool `pure` or `never`, `reads`, `settings`, `epoch`, `session_epoch`, `effect`, `paid`) and `preflight`, for reusing stage results (ADR 0038). Below 5 every tool is `never`. |
 
 Once a world enables a package, the Connectors page draws its Setup form from the `[[config]]`
 fields. Values live in `<data dir>/setup.json`, mode 600,

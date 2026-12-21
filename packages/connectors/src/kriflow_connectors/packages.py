@@ -68,7 +68,7 @@ CAPABILITIES = (
 )
 OLDEST_CONTRACT = 1
 """The oldest Package Contract this core still runs; raising it drops packages (an ADR)."""
-NEWEST_CONTRACT = 4
+NEWEST_CONTRACT = 5
 """The newest Package Contract this core knows: raised, with a line in docs/connectors.md's Package
 contracts, by any change to what a package may declare or answer."""
 FIELD_TYPES = ("string", "text", "number", "integer", "boolean", "choice", "url", "path", "oauth")
@@ -93,6 +93,8 @@ _resources = {
 }
 _FOLDER = "^(\\{world\\}|[a-z0-9][a-z0-9_-]*)(/(\\{world\\}|[a-z0-9][a-z0-9_-]*))*$"
 """A folder of the data directory: plain names, so never a file such as `setup.json`."""
+_ASSET = "^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*$"
+"""A folder of a world's assets."""
 _inside = {"type": "string", "pattern": "^(?![/~])(?!.*(^|/)\\.\\.(/|$)).+$"}
 """A path inside the package folder, relative to it."""
 _file = {
@@ -156,6 +158,27 @@ SCHEMA: dict[str, Any] = {
         # False keeps one of this repository's packages installed but off until a world enables it.
         "enable_by_default": {"type": "boolean"},
         "health": {"type": "string", "pattern": _TOOL},
+        # Contract 5 (ADR 0038): the tool the core calls at run start, answering as `health`
+        "preflight": {"type": "string", "pattern": _TOOL},
+        # Contract 5: reusing its tools' results. Each tool is "pure" (its result may be
+        # Reused) or "never", the default; the rest is kriflow_connectors.cache's to read.
+        "cache": {
+            "type": "object",
+            "propertyNames": {"pattern": _TOOL},
+            "properties": {
+                "reads": {
+                    "type": "array",
+                    "items": {"type": "string", "pattern": _ASSET},
+                    "uniqueItems": True,
+                },
+                "settings": {**_strings, "items": {"type": "string", "pattern": _SNAKE}},
+                "epoch": {"type": "string", "pattern": _VERSION},
+                "session_epoch": {"type": "string", "pattern": _VERSION},
+                "effect": {**_strings, "items": {"type": "string", "pattern": _TOOL}},
+                "paid": {**_strings, "items": {"type": "string", "pattern": _TOOL}},
+            },
+            "additionalProperties": {"enum": ["pure", "never"]},
+        },
         # Setup (ADR 0024)
         "setup": {
             "type": "object",
@@ -433,6 +456,9 @@ def check_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
     def bad(field: str, why: str) -> None:
         raise ManifestError(f"{field}: {why}")
 
+    for field in ("cache", "preflight"):
+        if field in manifest and manifest.get("contract", 1) < 5:
+            bad(field, "is package contract 5: declare contract = 5")
     session = manifest.get("build_session")
     if ("build_session" in manifest.get("capabilities", [])) != bool(session):
         bad("build_session", "is the [build_session] of the build_session capability, both or none")
@@ -497,6 +523,15 @@ def check_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
                 bad(at, f"{key} is not a [[config]] key")
             elif keys[key].get("secret") or keys[key]["type"] == "oauth":
                 bad(at, f"{key} is a Credential, and an authorize URL is not secret")
+    table = manifest.get("cache", {})
+    for i, key in enumerate(table.get("settings", [])):
+        if key not in keys:
+            bad(f"cache.settings[{i}]", f"{key} is not a [[config]] key")
+        if keys[key].get("secret") or keys[key]["type"] == "oauth":
+            bad(f"cache.settings[{i}]", f"{key} is a Credential, which never joins a key")
+    for tool in table.get("effect", []):
+        if table.get(tool) == "pure":
+            bad("cache.effect", f"{tool} has an outward effect, so it is never pure")
     if "reviews" in manifest and manifest["reviews"]["url"] not in keys:
         bad("reviews.url", f"{manifest['reviews']['url']} is not a [[config]] key")
     names = set()
@@ -829,10 +864,11 @@ class Packages:
         name, manifest = manifest["name"], {**manifest, "contract": NEWEST_CONTRACT}
         mine = [p for p in self.list() if p.name == name and p.source == LOCAL]
         for p in mine:
-            # one written before contracts is contract 1
-            if p.state == "installed" and {"contract": 1, **self.manifest(name, p.version)} == {
+            # the same Manifest written under an older contract is still the same package
+            if p.state == "installed" and {**self.manifest(name, p.version), "contract": 0} == {
                 **manifest,
                 "version": p.version,
+                "contract": 0,
             }:
                 return p
         n = len(mine) + 1
