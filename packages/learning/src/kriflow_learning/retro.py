@@ -117,6 +117,29 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower()).rstrip(".!")
 
 
+TYPES = ("run.updated", "verdict.created", "task.updated", "agent.logged", "outcome.recorded")
+"""The events a retro folds."""
+
+
+def gather(events: Iterable[Event], run_id: str) -> list[Event]:
+    """What a retro of `run_id` folds, from the world's stream read once: the newest
+    `run.updated` of each run (the only one any fold here reads), the tasks people added, the
+    run's own log lines and every verdict and outcome. A long world's whole stream as a list
+    was GBs held at once, mostly old run snapshots; the allocator kept that peak."""
+    kept: list[Event] = []
+    runs: dict[str, Event] = {}
+    for e in events:
+        if e.type == "run.updated":
+            runs[e.payload["id"]] = e
+        elif e.type == "task.updated" and e.payload.get("added_by") != OPERATOR:
+            continue
+        elif e.type == "agent.logged" and e.run_id != run_id:
+            continue
+        elif e.type in TYPES:
+            kept.append(e)
+    return kept + list(runs.values())
+
+
 def _runs(events: Iterable[Event]) -> dict[str, dict[str, Any]]:
     """The newest `run.updated` payload per run."""
     runs: dict[str, dict[str, Any]] = {}

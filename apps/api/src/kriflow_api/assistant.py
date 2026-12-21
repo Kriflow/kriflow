@@ -13,6 +13,7 @@ Budget."""
 import json
 import logging
 import sqlite3
+from collections import deque
 from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
@@ -561,12 +562,12 @@ class Reader:
 
     async def list_run_events(self, _args: dict[str, Any]) -> str:
         run = self.run()
-        # ponytail: reads the world's whole stream to find this run's; a run_id filter in the
-        # store when worlds grow long
-        events = [e for e in self.worlds.events_after(run.world_id) if e.run_id == run.id]
+        # ponytail: streams the world's whole stream to find this run's last 50; a run_id
+        # filter in the store if this call ever waits on it
+        events = deque((e for e in self.worlds.events_of(run.world_id) if e.run_id == run.id), 50)
         latest = [
             {"type": e.type, "ts": e.ts, "payload": json.dumps(e.payload)[:300]} for e in events
-        ][-50:]
+        ]
         return json.dumps({"events": latest, "changes": jsonable_encoder(run.changes)})
 
     async def list_workflow_runs(self, _args: dict[str, Any]) -> str:

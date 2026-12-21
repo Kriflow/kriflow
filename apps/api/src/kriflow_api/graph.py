@@ -143,7 +143,8 @@ def router(worlds: Worlds, index: GraphIndex, writer: GraphWriter) -> APIRouter:
             spent=Spent(rebuilds=0, seconds=0.0, cost_usd=0.0),
         )
         spent = view.spent
-        for event in worlds.events_after(world_id, 0):
+        kinds = ("graph.shrink_accepted", "graph.rebuilt", "graph.failed")
+        for event in worlds.events_of(world_id, kinds):
             if event.type == "graph.shrink_accepted":
                 view.accepted = True
             elif event.type in ("graph.rebuilt", "graph.failed"):

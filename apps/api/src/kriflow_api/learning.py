@@ -1,7 +1,7 @@
 """HTTP face of the Learning context: a world's skills (its own versions and the shared ones it
 loads), the retro proposal a run waits on and its decision, and a workflow's scorecard."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from fastapi import APIRouter, HTTPException
@@ -14,8 +14,8 @@ from kriflow_runs import Illegal, RunControl
 from kriflow_workflows import Invalid, Workflows
 from kriflow_worlds import Worlds
 
-Events = Callable[[str], list[Event]]
-"""(world id) to the world's whole event stream, which the scorecard and the retro fold."""
+Events = Callable[[str], Iterable[Event]]
+"""(world id) to the world's event stream the scorecard folds, read as it is iterated."""
 
 
 class NewSkill(BaseModel):

@@ -1,5 +1,6 @@
 """World settings and the Cast: defaults, ranges, versions, and the record folded from events."""
 
+import tracemalloc
 from contextlib import closing
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 
 from kriflow_kernel import MIGRATIONS as KERNEL_MIGRATIONS
 from kriflow_kernel import Event
+from kriflow_kernel.events import append
 from kriflow_kernel.sqlite import connect, migrate
 from kriflow_worlds import MIGRATIONS, Casting, Record, Skin, SqliteStorage, Worlds
 from kriflow_worlds.cast import names, records
@@ -271,3 +273,24 @@ def test_a_worlds_request_table_is_a_setting_empty_until_set(worlds: Worlds) -> 
     ]:
         with pytest.raises(ValueError, match="request table"):
             worlds.configure(world.id, {"skill_pack_requests": bad})
+
+
+def test_the_cast_folds_a_long_stream_without_holding_it(worlds: Worlds, tmp_path: Path) -> None:
+    """A world two months old had 1.2 GB of events, mostly run snapshots; holding them all for
+    every swarm stage's cast kept GBs in the API process. The fold reads one event at a time."""
+    world = worlds.create("Long")
+    snapshot = {"stages": [{"id": "s1", "name": "research", "log": "x" * 50_000}]}
+    with closing(connect(tmp_path / "swarmify.db")) as conn:
+        for _ in range(400):  # 20 MB of run snapshots
+            append(conn, Event.new("run.updated", world_id=world.id, payload=snapshot))
+        done = {"id": "t1", "owner": "worker-1", "stage_id": "s1", "status": "done"}
+        append(conn, Event.new("task.updated", world_id=world.id, payload=done))
+    tracemalloc.start()
+    try:
+        cast = worlds.cast(world.id)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert cast is not None
+    assert next(m for m in cast if m.name == "worker-1").record.tasks_done == 1
+    assert peak < 5_000_000, f"the fold held {peak / 1e6:.0f} MB of a 20 MB stream"

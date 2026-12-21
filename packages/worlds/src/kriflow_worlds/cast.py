@@ -56,13 +56,17 @@ def members(
     return cast
 
 
+TYPES = ("task.updated", "verdict.created", "agent.updated", "run.updated")
+"""The events `records` folds."""
+
+
 def records(events: Iterable[Event]) -> dict[str, Record]:
     """Fold the world's stream into one Record per agent name.
 
     A send-back counts against every agent that finished a task in the stage it went back to.
     """
-    # ponytail: folds the whole stream on every call; fine for one operator's worlds. Keep a
-    # running fold per world when streams grow past what reads in a blink.
+    # ponytail: folds the whole stream on every call, one event at a time (Worlds.events_of).
+    # Keep a running fold per world if a stage start ever waits on it.
     tasks: dict[str, set[str]] = {}  # agent -> task ids it finished
     worked: dict[str, set[str]] = {}  # agent -> stage ids it finished a task in
     first: dict[str, bool] = {}  # stage id -> did the first verdict pass

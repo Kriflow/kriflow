@@ -99,7 +99,7 @@ from kriflow_kernel import AGENT_TOOLS, Event, scrub, settings
 from kriflow_kernel import MIGRATIONS as KERNEL_MIGRATIONS
 from kriflow_kernel.sqlite import connect, migrate
 from kriflow_learning import MIGRATIONS as LEARNING_MIGRATIONS
-from kriflow_learning import Learning
+from kriflow_learning import RETRO_TYPES, SCORECARD_TYPES, Learning
 from kriflow_learning import SqliteStorage as LearningStorage
 from kriflow_memory import (
     DEBOUNCE,
@@ -1338,7 +1338,7 @@ def create_app(
                 raise OverBudget(str(exc)) from exc
 
         load_skills(run)
-        events = world_svc.events_after(run.world_id)
+        events = world_svc.events_of(run.world_id, RETRO_TYPES)
         made = learning_svc.retro(
             run.world_id, run.id, stage_id, run.workflow_id, yaml, events, ask
         )
@@ -1689,7 +1689,13 @@ def create_app(
     app.include_router(notifications.router(channels, world_svc))
     app.include_router(notifications.push_router(web_push, push_keys.public))
     app.include_router(
-        learning.router(learning_svc, world_svc, workflow_svc, runner, world_svc.events_after)
+        learning.router(
+            learning_svc,
+            world_svc,
+            workflow_svc,
+            runner,
+            lambda world_id: world_svc.events_of(world_id, SCORECARD_TYPES),
+        )
     )
     app.include_router(skill_packs.router(learning_svc, world_svc))
     # Sessions someone waits on wait for the network only briefly, then say it is down.
