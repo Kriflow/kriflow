@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tools import deploy
 
@@ -158,3 +159,21 @@ def test_checks_that_do_not_start_leave_the_deploy_done() -> None:
     box = Box(state("drained", 480.0), state("serving"), fails=("kriflow-check",))
     assert box.deploy() == 0
     assert box.said[-1] == "The checks did not start; see `docker compose logs api`."
+
+
+def test_the_sandbox_gets_three_quarters_of_the_ram_unless_a_ceiling_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A runaway render froze the host (2026-12-21); compose.yaml reads the ceiling, 0 is none.
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal:       65536000 kB\nMemFree:  1 kB\n")
+    monkeypatch.delenv("KRIFLOW_SANDBOX_MEMORY", raising=False)
+    assert deploy.sandbox_memory(tmp_path, meminfo) == "48000m"
+    assert deploy.sandbox_memory(tmp_path, tmp_path / "missing") is None  # Docker Desktop
+    (tmp_path / ".env").write_text("KRIFLOW_SANDBOX_MEMORY=20g\n")
+    assert deploy.sandbox_memory(tmp_path, meminfo) is None, ".env names it, compose reads it"
+    (tmp_path / ".env").unlink()
+    monkeypatch.setenv("KRIFLOW_SANDBOX_MEMORY", "0")
+    assert deploy.sandbox_memory(tmp_path, meminfo) is None, "the environment names it"
+    compose = yaml.safe_load((deploy.ROOT / "compose.yaml").read_text())["services"]["sandbox"]
+    assert compose["mem_limit"] == compose["memswap_limit"] == "${KRIFLOW_SANDBOX_MEMORY:-0}"

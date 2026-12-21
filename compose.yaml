@@ -100,6 +100,12 @@ services:
     # As the api's: a connector stage the api's drain still finishes runs here.
     stop_grace_period: 21m
     command: ["python", "-m", "kriflow_connectors.runner", "serve", "/run/swarmify/sandbox.sock"]
+    # A memory ceiling, swap included: a runaway job (a render worker that grows) is killed inside
+    # this container instead of the host swapping to a standstill. KRIFLOW_SANDBOX_MEMORY in .env
+    # (48g, 12000m), else tools/deploy.py sets three quarters of the host's RAM; 0 is no ceiling,
+    # what a plain `docker compose up` gives without either (docs/deployment.md).
+    mem_limit: ${KRIFLOW_SANDBOX_MEMORY:-0}
+    memswap_limit: ${KRIFLOW_SANDBOX_MEMORY:-0}
     security_opt:
       - seccomp=./docker/seccomp-sandbox.json
       # swarmify-sandbox on an Ubuntu 23.10+ host (tools/allow-bwrap-userns.sh), else unconfined

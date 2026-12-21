@@ -10,9 +10,10 @@ or queued never hold it up; they go on after the update. At the limit it cancels
 stops, deploying nothing, unless --cut: then the stages still at work are stopped and run again
 after the update. The api stops before the sandbox, so a cut connector stage replays instead of
 failing. --backup takes the slim backup first (tools/backup_data.py, only when the deploy
-changes stored data). --web-only recreates only web, with no drain. Once the new api answers,
-it starts every world's Check Workflows (`kriflow-check`); a deploy whose checks do not start
-still deployed.
+changes stored data). --web-only recreates only web, with no drain. The sandbox service gets a
+memory ceiling of three quarters of the host's RAM unless KRIFLOW_SANDBOX_MEMORY is set. Once
+the new api answers, it starts every world's Check Workflows (`kriflow-check`); a deploy whose
+checks do not start still deployed.
 
 KRIFLOW_API_TOKEN (or the old SWARMIFY_API_TOKEN) must hold an API token of the whole MCP server
 (Tokens page): the drain is asked through `swarmify-drain` inside the api container, the name
@@ -42,6 +43,23 @@ class Failed(Exception):
     pass
 
 
+def sandbox_memory(root: Path, meminfo: Path = Path("/proc/meminfo")) -> str | None:
+    """The sandbox's memory ceiling when neither the environment nor .env names one: three
+    quarters of the host's RAM, leaving the host room to stay up while a runaway job is killed
+    in its container. None where there is no /proc/meminfo (Docker Desktop's VM is its own
+    ceiling)."""
+    env = root / ".env"
+    if "KRIFLOW_SANDBOX_MEMORY" in os.environ or (
+        env.exists() and "KRIFLOW_SANDBOX_MEMORY=" in env.read_text()
+    ):
+        return None
+    try:
+        kb = int(meminfo.read_text().split("MemTotal:")[1].split()[0])
+    except (OSError, IndexError, ValueError):
+        return None
+    return f"{kb * 3 // 4 // 1024}m"
+
+
 def sh(cmd: list[str]) -> tuple[int, str]:
     """Runs in the checkout; a drain call's output is read, every other command's is shown."""
     quiet = "exec" in cmd
@@ -64,6 +82,8 @@ def deploy(
     args = parser.parse_args(argv)
     if token := os.environ.get("KRIFLOW_API_TOKEN") or os.environ.get("SWARMIFY_API_TOKEN"):
         os.environ["SWARMIFY_API_TOKEN"] = token  # handed on by name below, never on a command line
+    if memory := sandbox_memory(root):
+        os.environ["KRIFLOW_SANDBOX_MEMORY"] = memory  # read by compose.yaml's sandbox service
     compose = ["docker", "compose", "-f", "compose.yaml"]
     if (root / "compose.gpu.yaml").exists():
         compose += ["-f", "compose.gpu.yaml"]
