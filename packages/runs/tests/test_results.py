@@ -10,7 +10,7 @@ import pytest
 from kriflow_kernel import scrub
 from kriflow_runs import KEY_EXCLUDED, Results, Run, SqliteStorage, StageDef
 from kriflow_runs import results as results_mod
-from kriflow_runs.model import Decision, RunStageView
+from kriflow_runs.model import AppliedChange, Decision, RunStageView
 from kriflow_runs.results import run_folder, stage_folder
 from runs_fakes import migrated
 
@@ -251,3 +251,24 @@ def test_given_files_key_an_agent_stage(store: Results) -> None:
     one = key(store, run, 0)
     (given / "item.md").write_text("another item")
     assert key(store, run, 0) != one
+
+
+def test_an_effect_key_is_the_same_post_in_any_run_and_moves_with_what_goes_out(
+    store: Results,
+) -> None:
+    first, second = pipeline(store, "run_1"), pipeline(store, "run_2")
+    fields = {"title": "Hi", "file": f"{run_folder(store.data_dir, first)}/x"}
+
+    def effect(run: Run, sent: dict[str, Any] = fields) -> str:
+        return store.effect_key(run, 3, "yt", "publish", sent)
+
+    moved = {**fields, "file": f"{run_folder(store.data_dir, second)}/x"}
+    assert effect(first) == effect(second, moved)  # run values are placeholders
+    assert effect(first, {**fields, "title": "Bye"}) != effect(first)
+    assert store.effect_key(first, 3, "yt", "comment", fields) != effect(first)
+    write(store, second, 0, "script.md", "---\ntype: script\n---\n\nOther.\n")
+    assert effect(second, moved) != effect(first)  # another input
+    again = AppliedChange(
+        "chg", "run_1", "rerun", "run_1-s3", 3, "takes", {"note": ""}, {}, "anuj", "2026-12-21", 1
+    )  # a Rerun with no note: made again on purpose
+    assert effect(replace(first, changes=[again])) != effect(first)
