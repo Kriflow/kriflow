@@ -364,3 +364,16 @@ def test_a_build_from_an_earlier_build_needs_that_build_and_a_gate_between() -> 
     # a package that requests no Build Session takes `from` as a param of its own
     mail = ConnectorStage("mail", "remotion_render", params={"from": "me@example.com"})
     assert found(mail) == []
+
+
+def test_a_check_workflow_runs_no_agent_and_posts_only_privately() -> None:
+    """ADR 0038, Check Workflow: it spends nothing on an agent, and a publish connector is
+    checked only through its private path."""
+    write = SwarmStage("write", "Write.", "Written.")
+    render = ConnectorStage("render", "remotion_render", output="short.mp4")
+    private = ConnectorStage("upload", "youtube", params={"visibility": "private"})
+    public = ConnectorStage("upload", "youtube", params={"visibility": "public"}, unattended=True)
+    assert rules(WorkflowModel("w", [render, private], check=True)) == []
+    assert rules(WorkflowModel("w", [write, render], check=True)) == [("check", "write")]
+    assert rules(WorkflowModel("w", [render, GATE, public], check=True)) == [("check", "upload")]
+    assert rules(WorkflowModel("w", [write, render, GATE, public])) == []

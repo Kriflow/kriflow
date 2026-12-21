@@ -155,6 +155,7 @@ def test_a_done_run_is_saved_as_a_workflow_from_the_stages_it_ran(running: TestC
             "picks": None,
             "entry": {},
             "reuse": None,
+            "check": None,
         }
     ]
     assert (

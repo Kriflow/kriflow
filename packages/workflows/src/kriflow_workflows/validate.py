@@ -98,6 +98,9 @@ def validate(
             out.append(Violation("login", message, stage.name))
 
     for index, stage in enumerate(model.stages):
+        if model.check and isinstance(stage, SwarmStage):
+            message = "a check workflow runs no agent stage: it spends nothing (ADR 0038)"
+            out.append(Violation("check", message, stage.name))
         if isinstance(stage, SwarmStage | ConnectorStage):
             check_login(stage, stage.tools if isinstance(stage, SwarmStage) else [stage.calls])
         if isinstance(stage, SwarmStage):
@@ -133,7 +136,15 @@ def validate(
             # nor does a private post (a draft only the operator sees).
             gated = stage.unattended or _gated(model, index, connectors)
             private = ref is not None and posts_privately(ref.private_when, stage.params)
-            if ref is not None and ref.kind == "publish" and not gated and not private:
+            if model.check and ref is not None and ref.kind == "publish" and not private:
+                message = (
+                    f"a check workflow posts only privately: '{stage.calls}' must say"
+                    f" {_said(ref.private_when)}"
+                    if ref.private_when
+                    else f"a check workflow posts only privately, and '{stage.calls}' cannot"
+                )
+                out.append(Violation("check", message, stage.name))
+            elif ref is not None and ref.kind == "publish" and not gated and not private:
                 out.append(
                     Violation(
                         "publish_without_gate",

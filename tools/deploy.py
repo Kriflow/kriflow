@@ -10,7 +10,9 @@ or queued never hold it up; they go on after the update. At the limit it cancels
 stops, deploying nothing, unless --cut: then the stages still at work are stopped and run again
 after the update. The api stops before the sandbox, so a cut connector stage replays instead of
 failing. --backup takes the slim backup first (tools/backup_data.py, only when the deploy
-changes stored data). --web-only recreates only web, with no drain.
+changes stored data). --web-only recreates only web, with no drain. Once the new api answers,
+it starts every world's Check Workflows (`kriflow-check`); a deploy whose checks do not start
+still deployed.
 
 KRIFLOW_API_TOKEN (or the old SWARMIFY_API_TOKEN) must hold an API token of the whole MCP server
 (Tokens page): the drain is asked through `swarmify-drain` inside the api container, the name
@@ -130,6 +132,16 @@ def deploy(
     say("Deployed. Waited for: " + (", ".join(finished) or "nothing, the api was idle") + ".")
     if cut:
         say("Cut, running again now: " + ", ".join(cut) + ".")
+    # Every world's Check Workflows, on the new api (ADR 0038); one that fails notifies.
+    code, out = run([*compose, "exec", "-T", "-e", "SWARMIFY_API_TOKEN", "api", "kriflow-check"])
+    try:
+        started = None if code else len(json.loads(out)["runs"])
+    except (ValueError, KeyError, TypeError):
+        started = None
+    if started is None:
+        say("The checks did not start; see `docker compose logs api`.")
+    else:
+        say(f"Check Workflows started: {started}.")
     return 0
 
 

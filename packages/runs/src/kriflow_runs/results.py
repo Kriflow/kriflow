@@ -44,6 +44,7 @@ KEY_EXCLUDED = frozenset(
         "approve",
         "entry",
         "reuse",
+        "check",
     }
 )
 """Stage config fields that change only how a stage is gated or shown, never what it makes: left

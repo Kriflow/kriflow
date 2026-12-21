@@ -30,6 +30,8 @@ class Box:
         self.cmds.append(cmd)
         if any(word in cmd for word in self.fails):
             return 1, ""
+        if "kriflow-check" in cmd:
+            return 0, json.dumps({"runs": ["run_1", "run_2"]})
         if "swarmify-drain" not in cmd:
             return 0, ""
         action = cmd[cmd.index("swarmify-drain") + 1]
@@ -43,6 +45,8 @@ class Box:
         for cmd in self.cmds:
             if "swarmify-drain" in cmd:
                 out.append("drain " + cmd[cmd.index("swarmify-drain") + 1])
+            elif "kriflow-check" in cmd:
+                out.append("check")
             elif cmd[:2] == ["docker", "compose"]:
                 out.append(next(w for w in cmd[2:] if not w.startswith("-") and "yaml" not in w))
             else:
@@ -70,12 +74,16 @@ def test_it_builds_while_serving_drains_stops_the_api_first_and_waits_for_the_ne
         "stop",
         "up",
         "drain status",
+        "check",
     ]
     assert box.cmds[1][-4:] == ["api", "web", "sandbox", "graph-writer"]
     assert box.cmds[5][-3:] == ["-t", "60", "api"]
     assert "--no-build" in box.cmds[6]
     assert "-e" in box.cmds[0] and "SWARMIFY_API_TOKEN" in box.cmds[0]
-    assert box.said[-1] == "Deployed. Waited for: Weekly: render (connector)."
+    assert box.said[-2:] == [
+        "Deployed. Waited for: Weekly: render (connector).",
+        "Check Workflows started: 2.",
+    ]
 
 
 def test_a_web_only_deploy_recreates_web_alone_without_a_drain() -> None:
@@ -122,8 +130,8 @@ def test_at_the_limit_it_cancels_the_drain_and_stops_by_default() -> None:
 def test_with_cut_it_goes_on_at_the_limit_and_says_what_it_cut() -> None:
     box = Box(state("draining", 0.0, BUSY), state("serving"))
     assert box.deploy("--cut") == 0
-    assert box.steps()[-3:] == ["stop", "up", "drain status"]
-    assert box.said[-1] == "Cut, running again now: Weekly: render (connector)."
+    assert box.steps()[-4:] == ["stop", "up", "drain status", "check"]
+    assert box.said[-2] == "Cut, running again now: Weekly: render (connector)."
 
 
 def test_the_backup_comes_first_and_a_failed_one_deploys_nothing(tmp_path: Path) -> None:
@@ -144,3 +152,9 @@ def test_the_backup_comes_first_and_a_failed_one_deploys_nothing(tmp_path: Path)
     failed = Box(fails=("tools/backup_data.py",))
     assert failed.deploy("--backup", "x") == 1
     assert failed.steps() == ["backup"]
+
+
+def test_checks_that_do_not_start_leave_the_deploy_done() -> None:
+    box = Box(state("drained", 480.0), state("serving"), fails=("kriflow-check",))
+    assert box.deploy() == 0
+    assert box.said[-1] == "The checks did not start; see `docker compose logs api`."

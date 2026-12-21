@@ -243,3 +243,28 @@ def test_a_workflow_without_reuse_leaves_every_stage_unset() -> None:
 def test_reuse_must_be_a_flag() -> None:
     bad = REUSING.replace("reuse: true", "reuse: yes please")
     assert ("schema", None, "reuse must be true or false") in rules(bad)
+
+
+CHECKING = """
+name: Check
+check: true
+stages:
+  - connector: render
+    calls: remotion_render
+  - connector: draft
+    calls: remotion_render
+    reuse: false
+"""
+
+
+def test_check_is_copied_into_each_stage_and_turns_reuse_on() -> None:
+    model, violations = parse_workflow(CHECKING)
+    assert violations == [] and model is not None and model.check is True
+    assert [(s.check, s.reuse) for s in model.stages] == [(True, True), (True, False)]
+    plain, _ = parse_workflow(CHECKING.replace("check: true\n", ""))
+    assert plain is not None and [(s.check, s.reuse) for s in plain.stages] == [
+        (None, None),
+        (None, False),
+    ]
+    _, bad = parse_workflow(CHECKING.replace("check: true", "check: yes please"))
+    assert [v.message for v in bad] == ["check must be true or false"]

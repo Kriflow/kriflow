@@ -28,6 +28,7 @@ kriflow-mcp = "kriflow_api.mcp:main"
 kriflow-eval = "kriflow_api.eval_harness:main"
 kriflow-drain = "kriflow_api.drain:main"
 kriflow-backfill = "kriflow_api.backfill:main"
+kriflow-check = "kriflow_api.check_workflows:main"
 kriflow-skill-packs = "kriflow_api.skill_packs:main"
 # The old names, until the alias removal (docs/deployment.md, Names kept from Swarmify); the deploy command
 # drains the running container with `swarmify-drain`, the name every build has.

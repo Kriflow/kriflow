@@ -268,8 +268,9 @@ class Archived(Invalid):
 
 def stage_def(stage: Stage) -> StageDef:
     fields = asdict(stage)
-    if fields.get("reuse") is None:  # a workflow that does not opt in keeps its configs as were
-        fields.pop("reuse", None)
+    for flag in ("reuse", "check"):  # a workflow that does not say keeps its configs as were
+        if fields.get(flag) is None:
+            fields.pop(flag, None)
     return StageDef(fields.pop("name"), fields.pop("type"), fields)
 
 
@@ -353,8 +354,10 @@ def checker(
 
 
 def with_retro(stages: list[StageDef], baseline: bool = False) -> list[StageDef]:
-    """The run's stages plus the Retro at the end. A baseline run has no judge to learn from."""
-    return stages if baseline else [*stages, RETRO]
+    """The run's stages plus the Retro at the end. A baseline run has no judge to learn from,
+    and a check run spends nothing on an agent."""
+    checks = any(s.config.get("check") is True for s in stages)
+    return stages if baseline or checks else [*stages, RETRO]
 
 
 def with_hand_tasks(stage: StageDef, tasks: list[Task]) -> StageDef:

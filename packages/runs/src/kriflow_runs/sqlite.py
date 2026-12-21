@@ -730,8 +730,15 @@ class SqliteStorage:
                 " WHERE sr.world_id = ? AND r.archived_at IS NULL"
                 " UNION SELECT json_extract(s.reused_from, '$.key') FROM run_stages s"
                 " JOIN runs r ON r.id = s.run_id WHERE r.world_id = ?"
-                " AND r.archived_at IS NULL AND s.reused_from IS NOT NULL",
-                (world_id, world_id),
+                " AND r.archived_at IS NULL AND s.reused_from IS NOT NULL"
+                # A Check Workflow's fixtures stay (ADR 0038): what the last check of each
+                # workflow that passed Reused, archived as it is.
+                " UNION SELECT json_extract(s.reused_from, '$.key') FROM run_stages s"
+                " JOIN runs r ON r.id = s.run_id WHERE r.world_id = ? AND r.status = 'done'"
+                " AND s.reused_from IS NOT NULL AND json_extract(s.config, '$.check') = 1"
+                " AND r.created_at = (SELECT MAX(o.created_at) FROM runs o"
+                " WHERE o.workflow_id IS r.workflow_id AND o.status = 'done')",
+                (world_id, world_id, world_id),
             )
             return {r[0] for r in rows}
 
