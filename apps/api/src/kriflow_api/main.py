@@ -47,6 +47,7 @@ from kriflow_api import (
     agents,
     assistant,
     auth,
+    backfill,
     connectors,
     drain,
     evals,
@@ -1649,6 +1650,7 @@ def create_app(
     # The Updating notice shows on the page only: pushing it would ring phones every deploy.
     app.include_router(upkeep.notices_router(drain.with_updating(runner, notices)))
     app.include_router(drain.router(runner, drain_seconds()))
+    app.include_router(backfill.router(runner, world_svc))
     app.include_router(review_feeds.router(feeds, family))
     app.include_router(
         library.router(

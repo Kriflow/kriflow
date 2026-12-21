@@ -416,6 +416,45 @@ class RunControl:
         self._enqueue(run)
         return run
 
+    def backfill(self, world_id: str, since: str) -> dict[str, int]:
+        """Key the world's runs created at or after `since` (ADR 0038, decision 5), as
+        recording them live would have: each finished swarm or connector stage that made its
+        result (not Reused) and whose files are all still there (none pruned) is stored under
+        its key, and the latest answer at each gate as a Standing Answer, unless the key or
+        the gate key already has one. Older answers do not record whether a person gave them,
+        so every answer at a gate counts as one, but a reused one. Never changes a run; safe
+        to repeat. Answers how many runs it read and what it stored."""
+        runs = [r for r in self.storage.list_runs(world_id) if r.created_at >= since]
+        stages = answers = 0
+        for run in runs:
+            spent = self.stage_spend(run.id)
+            for stage in run.stages:
+                if stage.type not in ("swarm", "connector") or stage.status != "done":
+                    continue
+                if stage.reused_from or not _whole(stage_folder(self.data_dir, run, stage.index)):
+                    continue
+                if self.storage.result(world_id, self.results.stage_key(run, stage.index)[0]):
+                    continue
+                self.results.record(run, stage.index, spent.get(stage.id, 0.0))
+                stages += 1
+            last = {d.stage_index: d for d in run.decisions}
+            for index, decision in last.items():
+                if run.stages[index].type != "gate" or decision.reused_from:
+                    continue
+                try:
+                    shown = self.preview_after(run, index)
+                except Exception:  # a connector that cannot preview now: left for a person
+                    log.exception("no preview after %s of %s to backfill", index, run.id)
+                    continue
+                values = shown.values() if shown else None
+                if self.results.standing_answer(
+                    world_id, self.results.gate_hash(run, index, values)[0]
+                ):
+                    continue
+                self.results.record_answer(run, index, decision, values)
+                answers += 1
+        return {"runs": len(runs), "stages": stages, "answers": answers}
+
     def _on_current(self, source: Run, fork: Run, index: int) -> tuple[Run, list[StageDef]]:
         """The Fork on its workflow's current version, which passes today's check, and that
         version's stages; Illegal when its stages before `index` are not the run's."""
@@ -1823,6 +1862,16 @@ def reuses(stages: list[StageDef]) -> bool:
     """Whether a workflow version opts in to reuse (ADR 0038): its `reuse: true` is copied into
     each stage at parse time."""
     return any(s.config.get("reuse") is True for s in stages)
+
+
+def _whole(folder: Path) -> bool:
+    """Whether a stage folder holds files and none was pruned by retention (whose sidecar then
+    says `deleted:`)."""
+    files = [f for f in folder.rglob("*") if f.is_file()] if folder.is_dir() else []
+    pruned = (
+        f for f in files if f.suffix == ".md" and "\ndeleted:" in f.read_text(errors="replace")
+    )
+    return bool(files) and next(pruned, None) is None
 
 
 def defs(run: Run) -> list[StageDef]:

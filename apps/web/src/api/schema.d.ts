@@ -1949,6 +1949,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/results/backfill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Backfill
+         * @description Key every world's runs from the last `days` days into its Result Store.
+         */
+        post: operations["backfill_api_results_backfill_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/worlds/{world_id}/runs/{run_id}/review-feed": {
         parameters: {
             query?: never;
@@ -3106,6 +3126,23 @@ export interface components {
             cause?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** Backfill */
+        Backfill: {
+            /**
+             * Days
+             * @default 30
+             */
+            days: number;
+        };
+        /** Backfilled */
+        Backfilled: {
+            /** Runs */
+            runs: number;
+            /** Stages */
+            stages: number;
+            /** Answers */
+            answers: number;
         };
         /**
          * Call
@@ -10238,6 +10275,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Drain"];
+                };
+            };
+        };
+    };
+    backfill_api_results_backfill_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["Backfill"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Backfilled"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
