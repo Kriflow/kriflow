@@ -7,6 +7,11 @@ A publish connector posts to the outside world, so a publish stage runs only rig
 refuses to execute such a stage too (it fails the stage), which catches a connector that became
 publish after the workflow was saved. The gate holds the rule; the connector says what goes out.
 
+Two exceptions. A private post (every `private_when` param set on the stage) needs no gate. And a
+workflow's owner may mark a publish stage `unattended: true` to run it with no person at all: it
+posts whatever the stages before it made (ADR 0007, amended 2026-12-20). The flag is per stage, so
+a second publish stage after it needs its own, and it is never a default.
+
 ```yaml
   - gate: post it
     kind: confirm

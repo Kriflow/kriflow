@@ -8,6 +8,7 @@ from kriflow_workflows.model import (
     WorkflowModel,
     WorkflowStage,
 )
+from kriflow_workflows.parse import parse_workflow
 from kriflow_workflows.validate import validate, warnings
 from samples import CONNECTORS
 
@@ -51,6 +52,23 @@ def test_a_private_post_needs_no_gate() -> None:
     assert rules(WorkflowModel("w", [private])) == []
     assert rules(WorkflowModel("w", [public])) == [("publish_without_gate", "upload")]
     assert rules(WorkflowModel("w", [unsaid])) == [("publish_without_gate", "upload")]
+
+
+def test_an_unattended_publish_stage_needs_no_gate() -> None:
+    """ADR 0007 amendment 2026-12-20: the owner opts a stage out; its neighbour still needs one."""
+    render = ConnectorStage("render", "remotion_render", output="short.mp4")
+    youtube = ConnectorStage("youtube", "youtube", params={"visibility": "public"}, unattended=True)
+    meta = ConnectorStage("meta", "youtube", params={"visibility": "public"})
+    assert rules(WorkflowModel("w", [render, youtube])) == []
+    assert rules(WorkflowModel("w", [render, youtube, meta])) == [("publish_without_gate", "meta")]
+
+
+def test_unattended_is_parsed_as_a_flag() -> None:
+    text = "name: w\nstages:\n  - connector: up\n    calls: youtube\n    unattended: %s\n"
+    model, violations = parse_workflow(text % "true")
+    assert violations == [] and model is not None
+    assert model.stages[0] == ConnectorStage("up", "youtube", unattended=True)
+    assert [v.rule for v in parse_workflow(text % "yes please")[1]] == ["schema"]
 
 
 def test_unknown_connectors_and_wrong_stage_types_are_named() -> None:

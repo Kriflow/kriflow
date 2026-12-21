@@ -73,6 +73,7 @@ def test_save_creates_versions_that_can_be_listed_and_fetched(client: TestClient
         "params": {"composition": "Short"},
         "inputs": [],
         "not_before": None,
+        "unattended": False,
     }
 
     wf = v1["workflow_id"]

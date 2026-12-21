@@ -3319,6 +3319,11 @@ export interface components {
             /** Not Before */
             not_before?: string | null;
             /**
+             * Unattended
+             * @default false
+             */
+            unattended: boolean;
+            /**
              * Type
              * @default connector
              * @constant

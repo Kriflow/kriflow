@@ -232,3 +232,17 @@ def test_the_inbox_previews_its_gates_at_once_not_one_after_another(
     gates = runner.gates()
     assert time.monotonic() - began < 1.5
     assert [g.publish is not None for g in gates] == [True] * 4
+
+
+def test_an_unattended_publish_stage_runs_without_a_gate(
+    runner: Runner, connector: FakeConnector
+) -> None:
+    """ADR 0007 amendment 2026-12-20: the owner's `unattended` lets a public post run alone."""
+    post = StageDef(
+        "publish",
+        "connector",
+        {"calls": "youtube", "params": {"title": "Hooks"}, "unattended": True},
+    )
+    run = runner.start("world_1", "wf_1", 1, "Autopilot", [RENDER, post])
+    wait_for(lambda: status(runner, run.id) == "done")
+    assert [name for _, name in connector.calls] == ["render", "publish"]

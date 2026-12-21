@@ -129,8 +129,9 @@ def validate(
                 )
         elif isinstance(stage, ConnectorStage):
             ref = check_connector(stage.calls, "connector", stage.name)
-            gated = _gated(model, index, connectors)
-            # A private post (a draft only the operator sees) needs no gate.
+            # A stage its owner marked `unattended` needs no gate (ADR 0007, amended 2026-12-20),
+            # nor does a private post (a draft only the operator sees).
+            gated = stage.unattended or _gated(model, index, connectors)
             private = ref is not None and posts_privately(ref.private_when, stage.params)
             if ref is not None and ref.kind == "publish" and not gated and not private:
                 out.append(
