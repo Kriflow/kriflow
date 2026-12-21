@@ -133,12 +133,12 @@ class Take(Protocol):
 
 
 Items = Callable[[Run, int, StageDef], list[Item]]
-Preflight = Callable[[Run], list[str]]
-"""The checks that failed when each package the run calls was asked before its first stage
-(spec Disposable Runs, section 14), each as `package: check: message`; none to start."""
 """The Items of the fan-out stage at an index of a run, from its `for_each` source: an earlier
 stage's cards, the cards picked at a pick gate, or a JSON list file's elements (ADR 0031).
 Raises to fail the stage."""
+Preflight = Callable[[Run], list[str]]
+"""The checks that failed when each package the run calls was asked before its first stage
+(spec Disposable Runs, section 14), each as `package: check: message`; none to start."""
 
 _runner: "Runner | None" = None
 # Runs whose workflow thread sits in recv. Shutdown wakes them, because DBOS cannot interrupt a

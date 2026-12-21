@@ -39,7 +39,7 @@ import httpx
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 
-from kriflow_connectors import build_session, oauth, publish, resources, safefile, setup
+from kriflow_connectors import build_session, cache, oauth, publish, resources, safefile, setup
 from kriflow_connectors import environment as files_params
 from kriflow_connectors.credentials import Credentials
 from kriflow_connectors.environment import FILES, Environment
@@ -483,10 +483,10 @@ class Connectors:
         self._tokens = threading.Lock()
         """One refresh at a time, so a rotated refresh token is never spent twice."""
         self.defaults: dict[str, str] = {}
+        """Default package name to the version a world is given (`install_defaults`)."""
         self._preflights: dict[tuple[str, ...], tuple[float, list[HealthCheck]]] = {}
         """Preflight answers kept for PREFLIGHT_KEEP seconds, by package version, world and
         Setup revision (`preflight`)."""
-        """Default package name to the version a world is given (`install_defaults`)."""
 
     # Registry
 
@@ -1621,8 +1621,7 @@ class Connectors:
         fails nothing, so a run that works today still does. A passing answer is kept for
         PREFLIGHT_KEEP seconds per (package version, world, Setup revision); a failing one is
         not, so a fix outside Setup (a file put back) counts at once."""
-        named = connector.manifest.get("preflight")
-        tool = named if isinstance(named, str) and named else connector.health
+        tool = cache.preflight(connector.manifest) or connector.health
         if not tool or not connector.world_id:
             return []
         try:

@@ -96,7 +96,7 @@ def test_a_package_asks_its_preflight_tool_and_only_ok_false_fails(
     assert [(c.name, c.ok, c.message) for c in failed] == [("store", False, "no soundlib.db")]
     assert transport.calls[-1][1] == "echo_health"  # no `preflight` tool: its health
 
-    named = connector.manifest | {"preflight": "ready"}
+    named = connector.manifest | {"contract": 5, "preflight": "ready"}
     ready = type(connector)(**{**connector.__dict__, "manifest": named})
     transport.outputs["ready"] = [{"checks": [{"name": "key", "ok": True}]}]
     assert connectors.preflight(ready) == []
