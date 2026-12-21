@@ -48,7 +48,23 @@ test("a finished stage offers a fork, which posts the stage and opens the new ru
   expect(menu.getByRole("menuitem", { name: /^Fork from/ }).elements()).toHaveLength(1);
   await menu.getByRole("menuitem", { name: /^Fork from pick/ }).click();
   await vi.waitFor(() => expect(router.state.location.pathname).toBe("/worlds/world_1/runs/run_2"));
-  expect(body).toEqual({ stage: 1 });
+  expect(body).toEqual({ stage: 1, current: false });
+});
+
+test("a fork on the current version posts current, keeping the earlier steps and answers", async () => {
+  let body: unknown = null;
+  fakeFetch({
+    "GET /api/runs/run_1": () => Response.json(done),
+    "POST /api/runs/run_1/fork": async (req) => {
+      body = await req.json();
+      return Response.json({ ...done, id: "run_2", status: "queued" }, { status: 201 });
+    },
+  });
+  const { screen, router } = await mountAt("/worlds/world_1/runs/run_1?stage=stage_2");
+  const menu = await runMenu(screen);
+  await menu.getByRole("menuitem", { name: /^Fork onto the current version from render/ }).click();
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/worlds/world_1/runs/run_2"));
+  expect(body).toEqual({ stage: 2, current: true });
 });
 
 test("only stages that finished, after finished stages, can be forked from", async () => {

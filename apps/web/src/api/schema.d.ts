@@ -491,8 +491,9 @@ export interface paths {
         /**
          * Fork
          * @description A new run of the same workflow version that copies this one, rows and files, up to
-         *     `stage` and runs on from there. Every earlier stage must have finished. 409 with the
-         *     violations when that version fails today's workflow check.
+         *     `stage` and runs on from there. Every earlier stage must have finished. With `current`
+         *     the rest runs on the workflow's current version, keeping the copied stages' work and
+         *     gate answers. 409 with the violations when that version fails today's workflow check.
          */
         post: operations["fork_api_runs__run_id__fork_post"];
         delete?: never;
@@ -3682,6 +3683,11 @@ export interface components {
         Fork: {
             /** Stage */
             stage: number;
+            /**
+             * Current
+             * @default false
+             */
+            current: boolean;
         };
         /**
          * Gate

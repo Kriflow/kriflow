@@ -272,11 +272,14 @@ def server(
         " and artifacts included, up to stage `stage` (0-based) and runs on from there. Every"
         " earlier stage must have finished. A version that fails today's workflow check is"
         " refused with its violations. A child run is refused: its Item goes again from its"
-        " parent (review_items) instead."
+        " parent (review_items) instead. With `current`, the stages from `stage` on run as the"
+        " workflow's current version has them (a fixed package version, say), keeping the"
+        " copied stages' artifacts and gate decisions; refused unless that version's earlier"
+        " stages are the run's by name and type."
     )
-    def fork_run(run_id: str, stage: int) -> dict[str, Any]:
+    def fork_run(run_id: str, stage: int, current: bool = False) -> dict[str, Any]:
         run_of(run_id)
-        return run_or_fail(lambda: control.fork(run_id, stage))
+        return run_or_fail(lambda: control.fork(run_id, stage, current))
 
     @mcp.tool(
         description="List a run's artifacts in stage order, gate decisions included, each with"

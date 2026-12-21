@@ -329,13 +329,14 @@ export function RunTimeline() {
     setRun((prev) => prev && { ...prev, archived_at: data.archived_at });
   }
 
-  /** A Fork: a new run that keeps every stage before `index` and runs this one anew. */
-  async function fork(index: number) {
+  /** A Fork: a new run that keeps every stage before `index` and runs this one anew; with
+   * `current`, on the workflow's current version (a package fixed since, say). */
+  async function fork(index: number, current = false) {
     if (!run) return;
     setError(null);
     const { data, error, response } = await api.POST("/api/runs/{run_id}/fork", {
       params: { path: { run_id: run.id } },
-      body: { stage: index },
+      body: { stage: index, current },
     });
     if (error || !data) {
       const detail = (error as { detail?: unknown } | undefined)?.detail;
@@ -437,6 +438,13 @@ export function RunTimeline() {
       note: `Opens a new run that keeps every step before ${at.name}; this one stays as it is`,
       onSelect: () => fork(at.index),
     });
+    if (run.workflow_id) {
+      items.push({
+        label: `Fork onto the current version from ${at.name}`,
+        note: `As above, but ${at.name} and later run as the workflow is saved now; earlier steps and answers are kept`,
+        onSelect: () => fork(at.index, true),
+      });
+    }
   }
   // A run that ended changes as a Fork from any of its stages; a live one only in the stages to come.
   if (stage && stage.type !== "retro" && (ended || stage.status === "pending")) {
