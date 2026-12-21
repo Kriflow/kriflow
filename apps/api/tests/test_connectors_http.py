@@ -237,7 +237,7 @@ def test_a_v1_data_directory_moves_its_world_added_connectors_to_local_packages(
         run = client.post(f"/api/workflows/{saved.workflow_id}/runs", json={}).json()
         until(lambda: client.get(f"/api/runs/{run['id']}").json()["status"] == "waiting_gate")
         assert transport.calls[0][:2] == ("fal_video", "fal_video")
-        assert transport.calls[0][3] == {"FAL_KEY": "s3cret"}
+        assert transport.calls[0][3]["FAL_KEY"] == "s3cret"
 
 
 def start(client: TestClient) -> dict[str, Any]:
@@ -273,7 +273,9 @@ def test_a_connector_stage_records_its_raw_call_keyed_by_the_stage_id(
     assert call["response"] == {"status": "done", "url": "https://cdn/clip.mp4"}
     assert (call["status"], call["polls"], call["tool"]) == ("done", 2, "fal_video")
     assert (call["run_id"], call["world_id"]) == (run["id"], run["world_id"])
-    assert transport.calls[0][3] == {"FAL_KEY": "s3cret"}
+    env = transport.calls[0][3]  # its Setup env and its world's assets folder (#696)
+    assert env["FAL_KEY"] == "s3cret" and env["SWARMIFY_ASSETS"] == env["KRIFLOW_ASSETS"]
+    assert set(env) == {"FAL_KEY", "SWARMIFY_ASSETS", "KRIFLOW_ASSETS"}
     assert running.get(f"/api/stages/{run['stages'][1]['id']}/call").status_code == 404
 
 

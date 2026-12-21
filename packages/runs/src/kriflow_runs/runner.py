@@ -136,6 +136,9 @@ Items = Callable[[Run, int, StageDef], list[Item]]
 """The Items of the fan-out stage at an index of a run, from its `for_each` source: an earlier
 stage's cards, the cards picked at a pick gate, or a JSON list file's elements (ADR 0031).
 Raises to fail the stage."""
+Preflight = Callable[[Run], list[str]]
+"""The checks that failed when each package the run calls was asked before its first stage
+(spec Disposable Runs, section 14), each as `package: check: message`; none to start."""
 
 _runner: "Runner | None" = None
 # Runs whose workflow thread sits in recv. Shutdown wakes them, because DBOS cannot interrupt a
@@ -253,12 +256,14 @@ class Runner(RunControl):
         worlds: Callable[[], list[str]] | None = None,
         items: Items | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        preflight: Preflight | None = None,
     ) -> None:
         """`pin` and `take` serve workflow stages; without `pin` they fail the run. `spend` sums
         the agents' estimated cost of runs, for the Budget. `monthly` is each world's Monthly
         Budget and `cap_for` its run cap (`cap` for every world when left out). `worlds` lists
         the ids of the worlds that exist; given it, launch drops the queues of any others.
-        `clock` is the time a stage's `not_before` is waited against."""
+        `clock` is the time a stage's `not_before` is waited against. `preflight` asks the run's
+        packages before its first stage; without it a run starts unasked."""
         super().__init__(
             storage, system_db, data_dir, notifier or LogNotifier(), previews, spend, monthly
         )
@@ -269,6 +274,7 @@ class Runner(RunControl):
         self.take = take
         self.items = items
         self.clock = clock
+        self.preflight = preflight
         self.cap_for = cap_for or (lambda _world_id: cap)
         self.poll_seconds = poll_seconds
         self.worlds = worlds
@@ -667,6 +673,9 @@ def _go(run_id: str) -> str:
     # A run that waited at a gate before stage slots existed replays without them (#486).
     world = _world_of(run_id) if DBOS.patch("stage-slots") else None
     timed = DBOS.patch("not-before")  # a run in flight before `not_before` replays without it
+    # A run in flight before Preflight replays without it (#696).
+    if DBOS.patch("preflight") and (failed := _preflight(run_id)):
+        return _preflight_failed(run_id, state, failed, parent)
     events: list[Message] = [*_drain(run_id), Started()]
     error: str | None = None
     resumed: int | None = None  # a fan-out stage that goes on with its Items as they are
@@ -779,6 +788,38 @@ def _go(run_id: str) -> str:
         # abort reaches it once it ends (abort still cascades to the child, and cancels a
         # connector stage's long job).
         events = [*got, *_drain(run_id), outcome]
+
+
+@DBOS.step(name="swarmify.preflight")
+def _preflight(run_id: str) -> list[str]:
+    """The failed Preflight checks of a run about to start its first stage, recorded as a
+    `run.preflight` event; none for a run already under way or with no `preflight` hook."""
+    runner = _current()
+    run = runner.storage.get_run(run_id)
+    if runner.preflight is None or run is None or run.status != "queued":
+        return []
+    failed = runner.preflight(run)
+    if failed:
+        payload = {"run_id": run.id, "failed": failed}
+        runner.storage.record(
+            Event.new("run.preflight", world_id=run.world_id, run_id=run.id, payload=payload)
+        )
+    return failed
+
+
+def _preflight_failed(run_id: str, state: RunState, failed: list[str], parent: str | None) -> str:
+    """End the run failed before any stage, gate or spend: its first stage to run reads failed
+    with the error "Preflight failed: ..." listing each check, so no stage index moves (gates,
+    Forks and send-backs count them) and Run Again starts there."""
+    first = state.stages.index("pending") if "pending" in state.stages else 0
+    stages = (*state.stages[:first], "failed", *state.stages[first + 1 :])
+    error = "Preflight failed: " + "; ".join(failed)
+    _save(run_id, replace(state, status="failed", stages=stages), error, False)  # type: ignore[arg-type]
+    if parent is not None:
+        DBOS.send(
+            parent, {"action": "child", "child": run_id, "status": "failed"}, topic=CONTROL_TOPIC
+        )
+    return "failed"
 
 
 OUTCOMES_OF: dict[str, Callable[[int], RunEvent]] = {

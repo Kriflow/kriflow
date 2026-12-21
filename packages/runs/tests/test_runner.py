@@ -6,7 +6,7 @@ from dbos import DBOS
 
 from kriflow_kernel.events import read_after
 from kriflow_kernel.sqlite import connect
-from kriflow_runs import Runner, SqliteStorage, StageDef, queue_name
+from kriflow_runs import Run, Runner, SqliteStorage, StageDef, queue_name
 from runs_fakes import FakeConnector, wait_for
 
 RENDER = StageDef("render", "connector", {"calls": "remotion_render"})
@@ -104,3 +104,37 @@ def test_runs_list_newest_first_and_go_with_their_world(runner: Runner) -> None:
     assert runner.list_all("world_1") == []
     assert runner.get(old.id) is None
     assert DBOS.retrieve_queue(queue_name("world_1")) is None  # its polling thread stops
+
+
+def test_a_failed_preflight_fails_the_run_before_any_stage_or_gate(
+    runner: Runner, connector: FakeConnector, storage: SqliteStorage
+) -> None:
+    """#696: the run's first stage reads failed with every failed check, no stage ran, no gate
+    opened, and a `run.preflight` event lists them; a run that passes starts as before."""
+    asked: list[str] = []
+
+    def preflight(run: Run) -> list[str]:
+        asked.append(run.id)
+        return (
+            ["github: rate_limit: no answer", "eleven: key: refused"]
+            if "Broken" in run.name
+            else []
+        )
+
+    runner.preflight = preflight
+    gate_first = [PICK, RENDER]
+    run = runner.start("world_1", "wf_1", 1, "Broken", gate_first)
+    wait_for(lambda: status(runner, run.id) == "failed")
+    failed = runner.get(run.id)
+    assert failed is not None
+    assert [s.status for s in failed.stages] == ["failed", "pending"]
+    said = "Preflight failed: github: rate_limit: no answer; eleven: key: refused"
+    assert failed.stages[0].error == said
+    assert connector.calls == []
+    with closing(connect(storage.path)) as conn:
+        types = [e.type for e in read_after(conn, "world_1", 0)]
+    assert "gate.opened" not in types and "run.preflight" in types
+
+    fine = runner.start("world_1", "wf_1", 1, "Fine", [RENDER, PICK])
+    wait_for(lambda: status(runner, fine.id) == "waiting_gate")
+    assert asked == [run.id, fine.id]
