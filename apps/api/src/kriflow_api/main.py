@@ -845,6 +845,54 @@ def create_app(
             said = "refused the build again after it was sent back once to fix it"
             return f"{renders} {said}: {cause}"
 
+        # In a workflow with reuse on (ADR 0038), the session's result (the build folder) and
+        # the render's are keyed apart: the session by the package's `session_epoch` (else its
+        # key identity), the render by the build it renders and its tool's package identity.
+        # A render-only fix then renders the stored build again, with no new session.
+        index = next(s.index for s in run.stages if s.id == stage_id)
+        reusing = stage.config.get("reuse") is True
+        session_keyed: tuple[str, dict[str, Any]] | None = None
+        session_template: dict[str, str] | None = None
+        if reusing and not taken:
+            base = params.get(build_session.BASE)
+            if base and "templates" in package.manifest:
+                try:
+                    found = build_session.template(package.manifest, folder, str(base))
+                    session_template = {
+                        "name": str(base),
+                        "fingerprint": build_session.fingerprint(found),
+                    }
+                except ValueError:
+                    pass  # no such Template: the seeding below says so
+            _, whole = runner.results.stage_key(run, index)
+            identity = connector_cache.session_identity(
+                {**package.manifest, "version": package.version}
+            )
+            session_keyed = runner.results.part_key(
+                run,
+                index,
+                "session",
+                facts={**whole["facts"], "version": identity},
+                stage={k: v for k, v in whole.items() if k != "facts"},
+                model=params.get("model") or None,
+                template=session_template,
+            )
+
+        def reused_said(said: str) -> None:
+            whiteboard.agent(run.world_id, run.id, stage_id, build.AGENT, "worker")
+            whiteboard.log(stage_id, build.AGENT, "session", said)
+            whiteboard.update_agent(stage_id, build.AGENT, status="done")
+
+        def keep_session() -> None:
+            """Store the build a session finished, under the session's key."""
+            if session_keyed is None:
+                return
+            try:
+                spent = runner.stage_spend(run.id).get(stage_id, 0.0)
+                runner.results.record(run, index, spent, session_keyed, "build")
+            except Exception:
+                log.exception("could not record the build session of %s", stage_id)
+
         if not taken and (call is None or call.visit != run.send_backs or call.status == "failed"):
             try:
                 if started:
@@ -857,10 +905,25 @@ def create_app(
                     # fresh.
                     last = call if call is not None and call.visit != run.send_backs else None
                     previous = project.with_name(f"build.v{last.visit + 1}") if last else None
+                    stored = (
+                        runner.results.lookup(run.world_id, session_keyed[0])
+                        if session_keyed is not None
+                        else None
+                    )
                     if previous and (previous.exists() or project.exists()):
                         build_session.keep(project, previous, made)
                     else:
                         previous, template = None, None
+                    if stored is not None:  # the session's build is in the Result Store
+                        shutil.rmtree(project, ignore_errors=True)
+                        runner.results.materialize(stored, run, index, "build")
+                        template = session_template
+                        said = (
+                            f"The build session is reused from run {stored.run_id}: its key"
+                            " is unchanged, so only the render runs."
+                        )
+                        reused_said(said)
+                    elif previous is None:
                         base = params.get(build_session.BASE)
                         start = source / session["starter"]
                         if base and "templates" in package.manifest:
@@ -873,6 +936,7 @@ def create_app(
                         "session": builder_session(run.id, stage_id),
                         "template": template,
                         "previous": previous.name if previous else None,
+                        **({"reused": stored.run_id} if stored is not None else {}),
                     }
                     mark.write_text(json.dumps(started))
                     shutil.rmtree(tmp, ignore_errors=True)  # an earlier visit's, cut short
@@ -884,8 +948,10 @@ def create_app(
                 if call is not None and call.attempts > started["attempts"]:
                     raise ConnectorError(again(call.error or cause))  # refused after the fix
                 fix = build.refused(renders, cause)
-            if not started.get("fixed"):  # a fix session that ended is not told again
+            # a fix session that ended is not told again; a reused build needs none but a fix
+            if not started.get("fixed") and (fix or not started.get("reused")):
                 builder(previous, template, resume, fix)
+                keep_session()
         arguments = session.get("arguments", {})
         then = {
             "calls": session.get("connector", package.name),
@@ -913,30 +979,75 @@ def create_app(
                 said = exc.cause if isinstance(exc, Fixable) else str(exc)
                 raise ConnectorError(again(said)) from exc
 
-        try:
-            render()
-        except Fixable as exc:
-            # A cause the build can fix (issue 651, ADR 0035): back to the builder once, inside
-            # the run's budget, then called again; recorded first, so a restart goes on with it.
-            if taken:
-                raise ConnectorError(f"{renders} refused the build: {exc.cause}") from exc
-            refused = registry.call_for(stage_id)
-            attempts = refused.attempts if refused is not None else 0
-            started = {**started, "fixing": exc.cause, "attempts": attempts}
-            mark.write_text(json.dumps(started))
-            said = (
-                f"{renders} refused the build: {exc.cause}. The builder is told and fixes it,"
-                f" once; then {renders} is called again."
+        # The render's own result is keyed only when its tool is `pure`: the build it renders
+        # (as it stands before the render), the stage's inputs, the tool and its package.
+        renderer = registry.find(run.world_id, renders, recorded) if reusing else None
+        pure_render = (
+            renderer is not None
+            and renderer.version is not None
+            and connector_cache.policy(renderer.manifest, str(session["tool"])) == "pure"
+        )
+
+        def render_key() -> tuple[str, dict[str, Any]]:
+            assert renderer is not None
+            built = next(s.index for s in run.stages if s.name == taken) if taken else index
+            return runner.results.part_key(
+                run,
+                index,
+                "render",
+                build=runner.results.result_hash(run, built, "build"),
+                inputs=runner.results.stage_key(run, index)[1].get("inputs"),
+                facts={
+                    "name": renders,
+                    "version": connector_cache.key_identity(
+                        {**renderer.manifest, "version": renderer.version}
+                    ),
+                },
+                tool=session["tool"],
+                arguments=then["params"],
             )
-            whiteboard.log(stage_id, build.AGENT, "session", said)
-            kept = started.get("previous")
-            previous = project.with_name(kept) if kept else None
-            resume = builder_session(run.id, stage_id) is not None
-            fix = build.refused(renders, exc.cause)
-            builder(previous, started.get("template", template), resume, fix)
-            started["fixed"] = True
-            mark.write_text(json.dumps(started))
-            render()
+
+        render_keyed = render_key() if pure_render else None
+        rendered = runner.results.lookup(run.world_id, render_keyed[0]) if render_keyed else None
+        if rendered is not None:  # the same build rendered by the same tool: laid in as made
+            runner.results.materialize(rendered, run, index, "artifacts")
+            said = (
+                f"The render is reused from run {rendered.run_id}: the build it renders and its"
+                " tool are unchanged."
+            )
+            reused_said(said)
+        else:
+            try:
+                render()
+            except Fixable as exc:
+                # A cause the build can fix (issue 651, ADR 0035): back to the builder once, inside
+                # the run's budget, then called again; recorded first, so a restart goes on with it.
+                if taken:
+                    raise ConnectorError(f"{renders} refused the build: {exc.cause}") from exc
+                refused = registry.call_for(stage_id)
+                attempts = refused.attempts if refused is not None else 0
+                started = {**started, "fixing": exc.cause, "attempts": attempts}
+                mark.write_text(json.dumps(started))
+                said = (
+                    f"{renders} refused the build: {exc.cause}. The builder is told and fixes it,"
+                    f" once; then {renders} is called again."
+                )
+                whiteboard.log(stage_id, build.AGENT, "session", said)
+                kept = started.get("previous")
+                previous = project.with_name(kept) if kept else None
+                resume = builder_session(run.id, stage_id) is not None
+                fix = build.refused(renders, exc.cause)
+                builder(previous, started.get("template", template), resume, fix)
+                keep_session()
+                started["fixed"] = True
+                mark.write_text(json.dumps(started))
+                render_keyed = render_key() if pure_render else None  # the fixed build
+                render()
+            if render_keyed is not None:
+                try:
+                    runner.results.record(run, index, 0.0, render_keyed, "artifacts")
+                except Exception:
+                    log.exception("could not record the render of %s", stage_id)
         # sent during the render, which ran on; a `from` stage has no builder to say it (#661)
         if runner.storage.stop_of(run.id) == "pause" and not taken:
             said = (
