@@ -552,27 +552,35 @@ def test_post_it_now_posts_again_under_a_new_key(
 # Content-derived Idempotency Keys (ADR 0038): only in a workflow with `reuse: true`
 
 
-def confirmed(
-    client: TestClient, tmp_path: Path, world: str, workflow: str, video: bytes = b"video"
-) -> dict:
-    """A run of `workflow` whose render left `video`, confirmed at its gate."""
-    run = client.post(f"/api/workflows/{workflow}/runs", json={}).json()
-    until(lambda: client.get(f"/api/runs/{run['id']}").json()["status"] == "waiting_gate")
-    render = run["stages"][0]["id"]
-    out = tmp_path / "worlds" / world / "runs" / run["id"] / render / "short.mp4"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(video)
-    assert client.post(f"/api/runs/{run['id']}/decision", json={}).status_code == 200
-    return run
+def rendering(transport: FakeTransport, video: bytes) -> None:
+    """The render stage leaves `video` as short.mp4."""
+
+    def render(args: dict) -> dict:
+        out = Path(args["output_path"])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(video)
+        return {"ok": True}
+
+    transport.outputs["maker.maker"] = [render]
 
 
-def posted_once(
-    client: TestClient, tmp_path: Path, world: str, workflow: str, video: bytes = b"video"
-) -> dict:
-    """`confirmed`, to its end."""
-    run = confirmed(client, tmp_path, world, workflow, video)
-    until(lambda: client.get(f"/api/runs/{run['id']}").json()["status"] in ("done", "failed"))
-    return client.get(f"/api/runs/{run['id']}").json()
+def ended(run: dict) -> bool:
+    return run["status"] in ("done", "failed")
+
+
+def through(client: TestClient, workflow: str, stop: Callable[[dict], bool] = ended) -> dict:
+    """A run of `workflow`, its confirm gate answered whenever a person is asked (a Standing
+    Answer of the same content may answer it first, T4), until `stop`."""
+    run_id = client.post(f"/api/workflows/{workflow}/runs", json={}).json()["id"]
+
+    def step() -> bool:
+        gates = client.get("/api/gates").json()
+        if any(g["run_id"] == run_id and g["kind"] == "confirm" for g in gates):
+            client.post(f"/api/runs/{run_id}/decision", json={})
+        return stop(client.get(f"/api/runs/{run_id}").json())
+
+    until(step)
+    return client.get(f"/api/runs/{run_id}").json()
 
 
 def publish_md(tmp_path: Path, world: str, run: dict) -> str:
@@ -585,12 +593,13 @@ def test_with_reuse_the_same_post_asked_for_by_a_later_run_is_never_made_twice(
 ) -> None:
     sign_in_fake_publish(tmp_path)
     world, workflow = setup(running, "reuse: true\n" + weekly())
+    rendering(transport, b"video")
     transport.outputs["publish"] = [
         {"id": "vid1", "url": "https://youtu.be/vid1", "public": True},
         {"id": "vid2", "url": "https://youtu.be/vid2", "public": True},
     ]
-    first = posted_once(running, tmp_path, world, workflow)
-    second = posted_once(running, tmp_path, world, workflow)
+    first = through(running, workflow)
+    second = through(running, workflow)
     assert (first["status"], second["status"]) == ("done", "done")
     keys = [c[2]["idempotency_key"] for c in transport.calls if c[1] == "publish"]
     assert len(keys) == 1 and keys[0] != first["stages"][2]["id"]  # content-derived
@@ -605,8 +614,8 @@ def test_with_reuse_the_same_post_asked_for_by_a_later_run_is_never_made_twice(
         f"runs/{first['id']}/{first['stages'][2]['id']}/artifacts/publish.md"
     ]
 
-    third = posted_once(running, tmp_path, world, workflow, b"another cut")  # new content posts
-    assert third["status"] == "done"
+    rendering(transport, b"another cut")
+    assert through(running, workflow)["status"] == "done"  # new content posts
     assert [c[1] for c in transport.calls].count("publish") == 2
 
 
@@ -615,11 +624,15 @@ def test_with_reuse_a_post_cut_off_in_an_earlier_run_asks_whether_it_went_out(
 ) -> None:
     sign_in_fake_publish(tmp_path)
     world, workflow = setup(running, "reuse: true\n" + weekly())
+    rendering(transport, b"video")
     transport.outputs["publish"] = [ConnectorError("unsure: the upload session did not answer")]
-    confirmed(running, tmp_path, world, workflow)
-    until(lambda: [g["kind"] for g in running.get("/api/gates").json()] == ["posted"])
-    later = confirmed(running, tmp_path, world, workflow)
-    until(lambda: sum(g["kind"] == "posted" for g in running.get("/api/gates").json()) == 2)
+
+    def asked(run: dict) -> bool:
+        gates = running.get("/api/gates").json()
+        return any(g["run_id"] == run["id"] and g["kind"] == "posted" for g in gates)
+
+    through(running, workflow, asked)
+    later = through(running, workflow, asked)
     assert [c[1] for c in transport.calls].count("publish") == 1  # never posted by itself
     transport.outputs["publish"] = [{"id": "vid2", "url": "https://youtu.be/vid2"}]
     url = f"/api/runs/{later['id']}/decision"
@@ -634,11 +647,12 @@ def test_without_reuse_each_run_posts_under_its_own_stage_key_as_before(
 ) -> None:
     sign_in_fake_publish(tmp_path)
     world, workflow = setup(running, weekly())
+    rendering(transport, b"video")
     transport.outputs["publish"] = [
         {"id": "vid1", "url": "https://youtu.be/vid1"},
         {"id": "vid2", "url": "https://youtu.be/vid2"},
     ]
-    runs = [posted_once(running, tmp_path, world, workflow) for _ in range(2)]
+    runs = [through(running, workflow) for _ in range(2)]
     keys = [c[2]["idempotency_key"] for c in transport.calls if c[1] == "publish"]
     assert keys == [r["stages"][2]["id"] for r in runs]
     assert all("reused_from" not in publish_md(tmp_path, world, r) for r in runs)
