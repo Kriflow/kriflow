@@ -194,3 +194,24 @@ def test_the_console_script_drives_the_drain_with_a_token(
     finally:
         server.should_exit = True
         thread.join(10)
+
+
+@pytest.mark.parametrize(("path", "body"), [("/api/checks", {}), ("/api/results/backfill", {})])
+def test_the_deploy_check_and_the_backfill_take_a_token_of_the_whole_server(
+    guarded: FastAPI, path: str, body: dict
+) -> None:
+    """kriflow-check (run by tools/deploy.py) and kriflow-backfill sign in as the drain does:
+    a deploy got a 401 here when only /api/drain took the token."""
+    with TestClient(guarded) as client:
+        assert client.post(path, json=body).status_code == 401
+        assert client.post("/api/session", json={"password": PASSWORD}).status_code == 204
+        world = client.post("/api/worlds", json={"name": "W"}).json()["id"]
+        full = client.post("/api/tokens", json={"name": "deploy"}).json()["token"]
+        one = client.post("/api/tokens", json={"name": "w", "world_id": world}).json()["token"]
+        client.cookies.clear()
+        assert (
+            client.post(path, json=body, headers={"Authorization": f"Bearer {full}"}).status_code
+            == 200
+        )
+        refused = client.post(path, json=body, headers={"Authorization": f"Bearer {one}"})
+        assert refused.status_code == 401
