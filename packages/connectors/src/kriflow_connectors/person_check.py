@@ -233,9 +233,11 @@ class PersonChecks:
                 home=home,
             )
             check.screenshot = self._copy(home, request.get("screenshot"), check)
+            # One step under the lock: an answer cannot see the check before its opened event
+            # (closed first, as CI saw), and a refetch on the event already finds it.
             with self._lock:
                 self._open[check.id] = check
-            self._event("person_check.opened", check, kind=check.kind, ask=check.ask)
+                self._event("person_check.opened", check, kind=check.kind, ask=check.ask)
 
     def _copy(self, home: Path, named: object, check: PersonCheck) -> Path | None:
         """The screenshot, copied into the stage's folder when it is a PNG or JPEG regular file
