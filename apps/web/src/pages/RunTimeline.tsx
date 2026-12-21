@@ -345,6 +345,22 @@ export function RunTimeline() {
     void router.navigate({ to: "/worlds/$worldId/runs/$runId", params: { worldId, runId: data.id } });
   }
 
+  /** Run Again (ADR 0038): a new run of the workflow as saved now, reusing every finished
+   * stage and answer whose content is unchanged; `fresh` is made again. */
+  async function runAgain(fresh?: string) {
+    if (!run) return;
+    setError(null);
+    const { data, error, response } = await api.POST("/api/runs/{run_id}/again", {
+      params: { path: { run_id: run.id } },
+      body: { fresh_stage: fresh ?? null },
+    });
+    if (error || !data) {
+      const detail = (error as { detail?: unknown } | undefined)?.detail;
+      return setError(typeof detail === "string" ? detail : `Could not run it again (${response.status}).`);
+    }
+    void router.navigate({ to: "/worlds/$worldId/runs/$runId", params: { worldId, runId: data.id } });
+  }
+
   /** A done run becomes a workflow: the stages it ran, gates added by hand included. You stay
    * on the run; a link opens the new workflow. */
   async function saveAsWorkflow() {
@@ -431,7 +447,25 @@ export function RunTimeline() {
         : { label: "Pause", note: "Agents finish their current task, then stop; you stay here", disabled: run.status === "queued", onSelect: () => act("pause") },
     );
   }
-  if (stage && forkable(stage.index)) {
+  // A workflow that reuses (ADR 0038) runs again instead of forking: one action for retry,
+  // resume, upgrade and fork. One that does not keeps its Fork items, as before.
+  const reusing = !!run.workflow_id && run.stages.some((s) => (s.config as { reuse?: unknown } | undefined)?.reuse === true);
+  if (reusing && ended) {
+    items.push({
+      label: "Run again",
+      note: "A new run of the workflow as saved now; finished work and your answers are reused, only what changed is made",
+      onSelect: () => runAgain(),
+    });
+    if (stage && stage.status === "done" && stage.type !== "retro") {
+      const at = stage;
+      items.push({
+        label: `Run again, making ${at.name} fresh`,
+        note: `As above, but ${at.name} is made anew; what depends on it follows`,
+        onSelect: () => runAgain(at.name),
+      });
+    }
+  }
+  if (!reusing && stage && forkable(stage.index)) {
     const at = stage;
     items.push({
       label: `Fork from ${at.name}`,
@@ -803,6 +837,15 @@ function Lineage({ run, worldId }: { run: Run; worldId: string }) {
           <span data-testid="fork-version"> Runs v{run.workflow_version} of its workflow, was v{run.forked_from.workflow_version}: the workflow was saved again since.</span>
         )}
         {run.forked_by && ` Made by a ${changeLabel(run.forked_by)}, applied by ${who(run.forked_by.by)} at ${hhmm(run.forked_by.at)}.`}
+      </p>,
+    );
+  }
+  if (run.again_from) {
+    const again = run.again_from as { run_id: string; name: string; fresh: string | null };
+    lines.push(
+      <p className="sub lineage" data-testid="again-from" key="again">
+        <RunRef label="Run again of" run={{ id: again.run_id, world_id: run.world_id, name: again.name }} />
+        {again.fresh ? `, making ${again.fresh} fresh.` : "."} Its finished work and answers are reused where nothing changed.
       </p>,
     );
   }

@@ -46,6 +46,7 @@ from kriflow_runs.machine import (
     transition,
 )
 from kriflow_runs.model import (
+    AGAIN,
     POSTED,
     POSTED_CHOICES,
     RERUNS,
@@ -351,12 +352,66 @@ class RunControl:
                 f" {source.stages[index].name}"
             )
         fork, stages = self._new_fork(source), None
+        if current and source.workflow_id is not None and self.pin is not None:
+            pinned = self.pin(source.workflow_id)  # today's check, or raises
+            if reuses(pinned.stages):  # an alias of Run Again (ADR 0038)
+                fresh = source.stages[index].name if source.stages[index].status == "done" else None
+                return self.run_again(run_id, fresh)
         if current:
             fork, stages = self._on_current(source, fork, index)
         elif source.workflow_id is not None and self.pin is not None:
             self.pin(source.workflow_id, source.workflow_version)  # today's check, or raises
         run = self.storage.fork(fork, source, index, stages)
         copy_run_files(self.data_dir, source, run, index, self._older(source))
+        self._attach(source, run)
+        self._enqueue(run)
+        return run
+
+    def run_again(
+        self, run_id: str, fresh_stage: str | int | None = None, by: str | None = None
+    ) -> Run:
+        """Run Again (ADR 0038): a new run of the workflow's current version with the run's
+        given inputs (its `given` folder, a promote's input), in its family when it is a child
+        of an ended parent (taking over its Item and Entry, as a Fork does). Every stage whose
+        Result Key has a result is Reused and every gate whose content has a Standing Answer is
+        answered; `fresh_stage` (a name or index of the current version) is made fresh, as a
+        Make again. It records `again_from`. A workflow that does not opt in to reuse forks onto
+        its current version as before, from `fresh_stage` or the first stage that did not
+        finish. Raises KeyError for an unknown run, Illegal for a run with no saved workflow,
+        an unknown `fresh_stage` or a child whose parent still runs, and as `pin` does."""
+        source = self._any(run_id)
+        if problem := self._family(source):
+            raise Illegal(problem)
+        if source.workflow_id is None or self.pin is None:
+            raise Illegal("the run has no saved workflow, so it has no current version to run")
+        pinned = self.pin(source.workflow_id)  # today's check, or raises
+        stages = list(pinned.stages)
+        if source.stages and source.stages[-1].type == "retro":
+            stages += [] if stages and stages[-1].type == "retro" else defs(source)[-1:]
+        fresh = None
+        if fresh_stage is not None:
+            fresh = next((d.name for i, d in enumerate(stages) if fresh_stage in (d.name, i)), None)
+            if fresh is None:
+                raise Illegal(f"v{pinned.version} has no stage {fresh_stage!r}")
+        if not reuses(pinned.stages):
+            names = [s.name for s in source.stages]
+            unfinished = (
+                i for i, s in enumerate(source.stages) if s.status not in ("done", "skipped")
+            )
+            at = names.index(fresh) if fresh in names else next(unfinished, 0)
+            return self.fork(run_id, at, current=True)
+        skipped = 0
+        if source.promoted_from:  # its input stands in the last skipped stage's folder
+            skipped = next(i for i, s in enumerate(source.stages) if s.status != "skipped")
+        run = replace(
+            self._new_fork(source),
+            workflow_version=pinned.version,
+            promoted_from=source.promoted_from,
+            baseline=source.baseline,
+            again_from=again_from(source, fresh, by),
+        )
+        run = self.storage.add_run(run, stages, skipped)
+        copy_run_files(self.data_dir, source, run, skipped, self._older(source))
         self._attach(source, run)
         self._enqueue(run)
         return run
@@ -497,8 +552,10 @@ class RunControl:
         unfinished stage (its first, when it finished) or from `stage`, with `note` as a Rerun
         of that stage when given, make the fork the Item's child and hand it the Item's Entry
         (issues 649, 652). Never from stage 0 when earlier stages finished, never an orphan.
-        The caller enqueues it. Raises Illegal when `stage` cannot be run from or the Entry is
-        held by another run (the Item then fails saying so)."""
+        When the child's current version reuses and there is no note, it is a Run Again of the
+        child instead (ADR 0038): nothing is copied, its finished stages are Reused, `stage` is
+        made fresh. The caller enqueues it. Raises Illegal when `stage` cannot be run from or
+        the Entry is held by another run (the Item then fails saying so)."""
         item, view = next(
             (i, v) for i, v in self.storage.items(run.id, index, visit) if v.key == key
         )
@@ -512,6 +569,13 @@ class RunControl:
             if problem := unforkable(replace(source, parent_run_id=None), at):
                 raise Illegal(problem)
         fork, at, stages = self._item_fork(source, at, run.id)
+        if not note and reuses(stages):  # Run Again of the child (ADR 0038): nothing copied
+            named = stage is not None and source.stages[at].status == "done"
+            again = again_from(source, source.stages[at].name if named else None, by)
+            child = self.storage.add_run(replace(fork, again_from=again), stages)
+            copy_run_files(self.data_dir, source, child, 0, self._older(source))
+            self._hand_over(run, index, visit, key, item, child, retried)
+            return child
         if note:
             rerun = source.stages[at]
             change = AppliedChange(
@@ -841,7 +905,7 @@ class RunControl:
         if stage.type != "gate" or stage.config.get("reuse") is not True:
             return None
         cause = run.visit_cause(stage.name)
-        if cause is not None and cause.kind in RERUNS:  # Ask me again
+        if cause is not None and cause.kind in (*RERUNS, AGAIN):  # Ask me again
             return None
         stages = [replace(s, status=st) for s, st in zip(run.stages, statuses, strict=True)]
         run = replace(run, stages=stages)
@@ -1741,6 +1805,24 @@ def unforkable(run: Run, index: int) -> str | None:
         return "the Fork would have nothing to run"
     unfinished = next((s for s in run.stages[:index] if s.status not in ("done", "skipped")), None)
     return None if unfinished is None else f"{unfinished.name} has not finished"
+
+
+def again_from(source: Run, fresh: str | None, by: str | None) -> dict[str, Any]:
+    """A Run Again's record of the run it runs again and the stage it makes fresh."""
+    return {
+        "run_id": source.id,
+        "name": source.name,
+        "workflow_version": source.workflow_version,
+        "fresh": fresh,
+        "at": _now(),
+        "by": by or "operator",
+    }
+
+
+def reuses(stages: list[StageDef]) -> bool:
+    """Whether a workflow version opts in to reuse (ADR 0038): its `reuse: true` is copied into
+    each stage at parse time."""
+    return any(s.config.get("reuse") is True for s in stages)
 
 
 def defs(run: Run) -> list[StageDef]:

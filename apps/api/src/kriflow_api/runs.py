@@ -233,6 +233,12 @@ class Fork(BaseModel):
     `stage` are the run's by name and type."""
 
 
+class RunAgain(BaseModel):
+    fresh_stage: str | None = None
+    """A stage of the workflow's current version, by name, to make fresh (a Make again);
+    every other stage whose key has a result is Reused."""
+
+
 class Promote(BaseModel):
     artifact: str
     """The Library artifact's path in the world folder; it becomes the run's input."""
@@ -568,8 +574,19 @@ def router(
         """A new run of the same workflow version that copies this one, rows and files, up to
         `stage` and runs on from there. Every earlier stage must have finished. With `current`
         the rest runs on the workflow's current version, keeping the copied stages' work and
-        gate answers. 409 with the violations when that version fails today's workflow check."""
+        gate answers. 409 with the violations when that version fails today's workflow check.
+        With `current` on a workflow that opts in to reuse it is Run Again (`/again`), making
+        `stage` fresh when it had finished."""
         return starting(lambda: runner.fork(run_id, body.stage, body.current))
+
+    @api.post("/runs/{run_id}/again", status_code=201, responses=ACTION_ERRORS, response_model=Run)
+    def run_again(run_id: str, body: RunAgain) -> Run | JSONResponse:
+        """Run Again (ADR 0038): a new run of the workflow's current version with this run's
+        given inputs; every stage whose key has a result is Reused, every gate whose content
+        has a Standing Answer is answered, `fresh_stage` is made fresh. A workflow without
+        `reuse` forks onto its current version instead, as before. 409 with the violations when
+        that version fails today's workflow check."""
+        return starting(lambda: runner.run_again(run_id, body.fresh_stage, OPERATOR))
 
     @api.post(
         "/workflows/{workflow_id}/promote",

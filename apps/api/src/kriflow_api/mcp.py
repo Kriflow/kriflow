@@ -275,11 +275,26 @@ def server(
         " parent (review_items) instead. With `current`, the stages from `stage` on run as the"
         " workflow's current version has them (a fixed package version, say), keeping the"
         " copied stages' artifacts and gate decisions; refused unless that version's earlier"
-        " stages are the run's by name and type."
+        " stages are the run's by name and type. On a workflow with `reuse: true`, `current` is"
+        " run_again, making `stage` fresh when it had finished."
     )
     def fork_run(run_id: str, stage: int, current: bool = False) -> dict[str, Any]:
         run_of(run_id)
         return run_or_fail(lambda: control.fork(run_id, stage, current))
+
+    @mcp.tool(
+        description="Run a run again: a new run of its workflow's current version with the same"
+        " given inputs. Every stage whose result is already stored is Reused (nothing made or"
+        " spent) and every gate whose content a person already answered is answered the same"
+        " way. `fresh_stage` (a stage name) is made fresh. A workflow without `reuse: true`"
+        " forks onto its current version from the first unfinished stage instead. Refused for a"
+        " run with no saved workflow or a child whose parent still runs."
+    )
+    def run_again(run_id: str, fresh_stage: str | None = None) -> dict[str, Any]:
+        run_of(run_id)
+        token = CALLER.get()
+        by = token.name if token else OPERATOR
+        return run_or_fail(lambda: control.run_again(run_id, fresh_stage, by))
 
     @mcp.tool(
         description="List a run's artifacts in stage order, gate decisions included, each with"
