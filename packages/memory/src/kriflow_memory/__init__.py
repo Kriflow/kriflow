@@ -105,9 +105,20 @@ def _slug(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60] or "note"
 
 
+_YAML_UNSAFE = re.compile("[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]")
+"""Characters YAML reads as a line break or refuses in a stream, kept JSON-escaped."""
+
+
+def _yaml_json(value: Any) -> str:
+    """`value` as JSON, which is valid YAML (flow style), with every script kept as written (a
+    Devanagari title stays readable where the file is committed) but YAML's unsafe characters."""
+    text = json.dumps(value, ensure_ascii=False)
+    return _YAML_UNSAFE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
+
+
 def _frontmatter(fields: dict[str, Any]) -> str:
     """JSON values are valid YAML (flow style), so values never need hand escaping."""
-    lines = [f"{k}: {json.dumps(v)}" for k, v in fields.items() if v is not None]
+    lines = [f"{k}: {_yaml_json(v)}" for k, v in fields.items() if v is not None]
     return "---\n" + "\n".join(lines) + "\n---\n\n"
 
 
