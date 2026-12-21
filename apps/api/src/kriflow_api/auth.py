@@ -8,8 +8,9 @@ password set or stored nothing is checked, which is right only on 127.0.0.1.
 A browser signs in at `POST /api/session` and gets a session cookie: a random id signed with the
 install's secret (HttpOnly, SameSite Lax, Secure over https), stored hashed with its expiry, so
 signing out ends it. API tokens reach only the MCP server at `/mcp`: shown once, stored hashed,
-revocable; a token of the whole server also reaches `/api/drain`, for the deploy command, and
-`/api/skill-packs`, for the operator's install and pin commands. A
+revocable; a token of the whole server also reaches `/api/drain` and `/api/checks`, for the
+deploy command, `/api/results/backfill`, for the one-time backfill, and `/api/skill-packs`, for
+the operator's install and pin commands. A
 token's scope says how much of it: `mcp` all of it, any other scope only the server
 at `/mcp/<scope>`, as the token the core provisions for a Remote Approval connector. A token
 may be scoped to one world as well; the middleware hands the MCP tools the token it let in as
@@ -47,9 +48,12 @@ COOKIE = "swarmify_session"
 SESSION = timedelta(days=30)
 MCP = "/mcp"
 DRAIN = "/api/drain"
+CHECKS = "/api/checks"
+BACKFILL = "/api/results/backfill"
 SKILL_PACKS = "/api/skill-packs"
-"""The `/api` paths a token reaches: a deploy drains with one (drain.py), and the operator
-installs and pins Skill Packs with one (skill_packs.py)."""
+"""The `/api` paths a token reaches: a deploy drains and starts the Check Workflows with one
+(drain.py, check_workflows.py), the operator backfills the Result Store with one (backfill.py),
+and installs and pins Skill Packs with one (skill_packs.py)."""
 FULL = "mcp"
 OPEN = frozenset({"/api/health", "/api/session"})
 _SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
@@ -230,8 +234,8 @@ CALLER: ContextVar[Token | None] = ContextVar("caller", default=None)
 
 class SignedIn:
     """Refuses `/api` and `/mcp` without a session cookie; `/mcp` also takes a Bearer token,
-    one scoped to a part of it only there, and sets `CALLER` to it; `/api/drain` takes a token
-    of the whole server."""
+    one scoped to a part of it only there, and sets `CALLER` to it; `/api/drain`, `/api/checks`,
+    `/api/results/backfill` and `/api/skill-packs` take a token of the whole server."""
 
     def __init__(self, app: ASGIApp, operator: Operator) -> None:
         self.app = app
@@ -246,7 +250,7 @@ class SignedIn:
         if (cookie := conn.cookies.get(COOKIE)) and self.operator.session(cookie):
             return True
         scheme, _, token = conn.headers.get("authorization", "").partition(" ")
-        ops = path in (DRAIN, SKILL_PACKS) or path.startswith(SKILL_PACKS + "/")
+        ops = path in (DRAIN, CHECKS, BACKFILL, SKILL_PACKS) or path.startswith(SKILL_PACKS + "/")
         if not (mcp or ops) or scheme.lower() != "bearer":
             return False
         found = self.operator.token(token.strip())
