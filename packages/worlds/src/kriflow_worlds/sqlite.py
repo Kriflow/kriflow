@@ -22,6 +22,7 @@ MODELS = ("model", *(f"{role}_model" for role in MODEL_ROLES))
 SETTINGS = (
     "name",
     "retention_days",
+    "result_store_gb",
     "monthly_budget_usd",
     "run_cap",
     "agent_count",
@@ -49,6 +50,7 @@ def _world(row: sqlite3.Row) -> World:
         skin=_skin(json.loads(row["skin"])) if row["skin"] else Skin(),
         skill_packs=json.loads(row["skill_packs"]) if row["skill_packs"] else {},
         skill_pack_requests=json.loads(row["skill_pack_requests"] or "{}"),
+        result_store_gb=row["result_store_gb"],
     )
 
 

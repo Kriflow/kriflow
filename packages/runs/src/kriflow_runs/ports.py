@@ -199,6 +199,15 @@ class Storage(Protocol):
 
     def drop_result(self, world_id: str, key: str) -> None: ...
 
+    def results(self, world_id: str) -> list[StageResult]:
+        """Every Stage Result of the world."""
+        ...
+
+    def linked_keys(self, world_id: str) -> set[str]:
+        """The keys of the world's results an unarchived run links: it made the result, or a
+        stage of it was Reused from it."""
+        ...
+
     def set_reused(self, run_id: str, index: int, reused_from: dict[str, Any]) -> None:
         """Mark the stage at `index` Reused from another run's result (ADR 0038); its next
         visit (pending or running again) clears it."""

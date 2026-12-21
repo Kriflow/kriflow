@@ -715,11 +715,24 @@ class SqliteStorage:
             row = conn.execute(
                 "SELECT * FROM stage_results WHERE world_id = ? AND key = ?", (world_id, key)
             ).fetchone()
-        if row is None:
-            return None
-        data = dict(row)
-        data["files"], data["key_input"] = json.loads(row["files"]), json.loads(row["key_input"])
-        return StageResult(**data)
+        return None if row is None else _stage_result(row)
+
+    def results(self, world_id: str) -> list[StageResult]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT * FROM stage_results WHERE world_id = ?", (world_id,))
+            return [_stage_result(r) for r in rows]
+
+    def linked_keys(self, world_id: str) -> set[str]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT sr.key FROM stage_results sr JOIN runs r ON r.id = sr.run_id"
+                " WHERE sr.world_id = ? AND r.archived_at IS NULL"
+                " UNION SELECT json_extract(s.reused_from, '$.key') FROM run_stages s"
+                " JOIN runs r ON r.id = s.run_id WHERE r.world_id = ?"
+                " AND r.archived_at IS NULL AND s.reused_from IS NOT NULL",
+                (world_id, world_id),
+            )
+            return {r[0] for r in rows}
 
     def drop_result(self, world_id: str, key: str) -> None:
         with self._conn() as conn:
@@ -1018,3 +1031,9 @@ def notes(decisions: list[Decision], changes: list[AppliedChange], stage_name: s
         if c.kind in RERUNS and c.stage_name == stage_name
     ]
     return [note for _, note in sorted(sent) if note]
+
+
+def _stage_result(row: sqlite3.Row) -> StageResult:
+    data = dict(row)
+    data["files"], data["key_input"] = json.loads(row["files"]), json.loads(row["key_input"])
+    return StageResult(**data)

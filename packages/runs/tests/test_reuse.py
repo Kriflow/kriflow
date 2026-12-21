@@ -27,6 +27,8 @@ class Maker:
         self.made: list[str] = []
         self.failing: set[str] = set()
         self.versions: dict[str, str] = {}
+        self.sizes: dict[str, int] = {}
+        """Bytes of padding a stage's output gets, by stage name."""
 
     def __call__(self, run: Run, stage_id: str, stage: StageDef) -> None:
         self.made.append(stage.name)
@@ -37,7 +39,8 @@ class Maker:
         out = stage_folder(self.data_dir, run, index) / "artifacts" / f"{stage.name}.md"
         out.parent.mkdir(parents=True, exist_ok=True)
         version = self.versions.get(str(stage.config.get("calls")), "")
-        out.write_text(f"---\nrun: {run.id}\n---\n{stage.name} {version}\n")
+        pad = "x" * self.sizes.get(stage.name, 0)
+        out.write_text(f"---\nrun: {run.id}\n---\n{stage.name} {version}\n{pad}")
 
     def facts(self, _run: Run, stage: StageDef) -> dict[str, Any]:
         """A connector stage's package facts: `takes` is pure, `quote` is never."""

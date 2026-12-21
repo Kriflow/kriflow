@@ -479,6 +479,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/worlds/{world_id}/results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Results
+         * @description The world's Result Store: bytes on disk, how many results, the biggest ones.
+         */
+        get: operations["get_results_api_worlds__world_id__results_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/worlds/{world_id}/results/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear Results
+         * @description Drop the world's results not used in `older_than_days` days, except those an
+         *     unarchived run links. Standing Answers are never cleared.
+         */
+        post: operations["clear_results_api_worlds__world_id__results_clear_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{run_id}/fork": {
         parameters: {
             query?: never;
@@ -3306,6 +3347,11 @@ export interface components {
             /** Agent */
             agent: string;
         };
+        /** ClearResults */
+        ClearResults: {
+            /** Older Than Days */
+            older_than_days: number;
+        };
         /**
          * Community
          * @description A cluster graphify found, with its most connected nodes.
@@ -4851,6 +4897,20 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /**
+         * ResultStore
+         * @description A world's Result Store as its settings panel shows it (ADR 0038).
+         */
+        ResultStore: {
+            /** Size Bytes */
+            size_bytes: number;
+            /** Results */
+            results: number;
+            /** Biggest */
+            biggest: components["schemas"]["StoredResult"][];
+            /** Cleared */
+            cleared?: number | null;
+        };
         /** RetryItem */
         RetryItem: {
             /** Stage */
@@ -5558,6 +5618,30 @@ export interface components {
             note: string;
         };
         /**
+         * StoredResult
+         * @description One of the biggest results in a world's Result Store.
+         */
+        StoredResult: {
+            /** Key */
+            key: string;
+            /** Stage */
+            stage: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Run */
+            run: string | null;
+            /** Package */
+            package: string | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Spend Usd */
+            spend_usd: number;
+            /** Created At */
+            created_at: string;
+            /** Last Used At */
+            last_used_at: string;
+        };
+        /**
          * Subscribe
          * @description A browser's PushSubscription as `toJSON()` gives it, and a name for the device.
          */
@@ -6097,6 +6181,11 @@ export interface components {
             skill_pack_requests?: {
                 [key: string]: unknown;
             };
+            /**
+             * Result Store Gb
+             * @default 50
+             */
+            result_store_gb: number;
         };
         /**
          * WorldList
@@ -6175,6 +6264,8 @@ export interface components {
             run_cap?: number | null;
             /** Retention Days */
             retention_days?: number | null;
+            /** Result Store Gb */
+            result_store_gb?: number | null;
             /** Agent Count */
             agent_count?: number | null;
             /** Model */
@@ -7131,6 +7222,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Spend"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_results_api_worlds__world_id__results_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                world_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResultStore"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clear_results_api_worlds__world_id__results_clear_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                world_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClearResults"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResultStore"];
                 };
             };
             /** @description Validation Error */

@@ -130,6 +130,7 @@ from kriflow_runs import (
     RunControl,
     Runner,
     StageDef,
+    StageResult,
     WorldLists,
 )
 from kriflow_runs import MIGRATIONS as RUNS_MIGRATIONS
@@ -1430,6 +1431,17 @@ def create_app(
         return setup.cache_facts(manifest, called.version, tool, values)
 
     runner.results.facts = key_facts
+
+    def paid_result(result: StageResult) -> bool:
+        """Whether the tool that made `result` is one its package marks `paid` today."""
+        if result.package is None:
+            return False
+        called = registry.find(result.world_id, result.package)
+        params = result.key_input.get("config", {}).get("params") or {}
+        tool = str(params.get("tool") or result.package)
+        return called is not None and connector_cache.paid(called.manifest, tool)
+
+    runner.results.paid = paid_result
     runner.results.packs = lambda world_id: dict(learning_svc.pins.get(world_id))
     runner.offered = lambda run, index: [
         c.path for c in remote.offered(agents.run_artifacts(memory, run, index))
@@ -1488,6 +1500,7 @@ def create_app(
     def upkeep_once() -> None:
         upkeep.record_outcomes(world_svc, memory, registry, clock(), outcome_notices)
         upkeep.prune(world_svc, memory, clock())
+        upkeep.sweep_results(world_svc, runner.results, clock())
 
     async def push_notices() -> None:
         """New Needs-you notices go to the browsers that asked for them."""

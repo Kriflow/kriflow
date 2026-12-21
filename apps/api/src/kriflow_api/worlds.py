@@ -16,6 +16,7 @@ from kriflow_worlds import (
     DEFAULT_PACK,
     MAX_AGENTS,
     MAX_PROMPT,
+    MAX_RESULT_STORE_GB,
     MAX_RETENTION_DAYS,
     MAX_RUN_CAP,
     CastEdit,
@@ -80,6 +81,8 @@ class WorldSettings(BaseModel):
     """How many of the world's runs execute at once."""
     retention_days: int | None = Field(default=None, ge=0, le=MAX_RETENTION_DAYS)
     """Days run binaries (videos, images) are kept; their markdown stays forever. 0 keeps all."""
+    result_store_gb: int | None = Field(default=None, ge=1, le=MAX_RESULT_STORE_GB)
+    """How many GB the Result Store may hold before its sweep drops unused results."""
     agent_count: int | None = Field(default=None, ge=1, le=MAX_AGENTS)
     """How many workers the cast has; a swarm stage starts up to that many."""
     model: str | None = None
