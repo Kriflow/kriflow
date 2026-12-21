@@ -104,6 +104,24 @@ def test_a_gate_leaves_decision_md_for_a_later_stage() -> None:
     assert rules(WorkflowModel("w", [script, pick, GATE])) == [("input_not_produced", "pick")]
 
 
+def test_a_connectors_extra_outputs_count_as_produced_by_its_stage() -> None:
+    """A Manifest output's `also` names the files its tool leaves beside the stage's output."""
+    render = ConnectorRef("render", "stage", frozenset({"connector"}), also=("episode.zip",))
+    found = {**CONNECTORS, "render": render}
+
+    def hits(*stages: ConnectorStage) -> list:
+        model = WorkflowModel("w", list(stages))
+        return sorted(
+            (v.rule, v.stage)
+            for v in validate(model, workflow_id=None, connectors=found, references={})
+        )
+
+    make = ConnectorStage("make", "render", output="posted.mp4")
+    ship = ConnectorStage("ship", "remotion_render", inputs=["posted.mp4", "episode.zip"])
+    assert hits(make, ship) == []
+    assert hits(ship, make) == [("input_not_produced", "ship"), ("input_not_produced", "ship")]
+
+
 def test_every_one_of_several_inputs_must_be_produced_by_an_earlier_stage() -> None:
     script = SwarmStage("script", "g", "d", produces=["script.md"])
     voice = ConnectorStage("voice", "remotion_render", input="script.md", output="timings.json")

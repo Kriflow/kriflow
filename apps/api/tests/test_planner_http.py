@@ -198,6 +198,9 @@ def test_a_package_s_planner_notes_and_params_reach_the_planner() -> None:
         "  params.loud: Say it louder",
         "  Use echo to voice a short line.",
     ]
+    m["outputs"][0]["also"] = ["said.json"]
+    told = describe(Connector("p", "w", "echo", "stage", stage_types=["connector"], manifest=m))
+    assert "  output: the line, said (audio/wav, and beside it said.json)" in told.splitlines()
 
 
 def test_the_planner_starts_a_run_when_the_operator_asks(
