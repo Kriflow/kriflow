@@ -23,6 +23,7 @@ from kriflow_worlds.model import (
     AGENT_COUNT,
     DEFAULT_PACK,
     MODEL_ROLES,
+    RESULT_STORE_GB,
     RETENTION_DAYS,
     RUN_CAP,
     VIEWS,
@@ -44,11 +45,13 @@ __all__ = [
     "JUDGE",
     "MAX_AGENTS",
     "MAX_PROMPT",
+    "MAX_RESULT_STORE_GB",
     "MAX_RETENTION_DAYS",
     "MAX_RUN_CAP",
     "MIGRATIONS",
     "MODEL_ROLES",
     "PLANNER",
+    "RESULT_STORE_GB",
     "RETENTION_DAYS",
     "RUN_CAP",
     "VIEWS",
@@ -70,6 +73,7 @@ __all__ = [
 ]
 
 MAX_RETENTION_DAYS = 3650
+MAX_RESULT_STORE_GB = 100_000
 MODEL_ID = re.compile(r"[\w.:\-\[\]@/]{1,100}")
 """A model id: one word of up to 100 characters."""
 MAX_RUN_CAP = 8
@@ -113,6 +117,9 @@ def check_settings(changes: dict[str, Any]) -> None:
         elif key == "retention_days":
             if not (isinstance(value, int) and 0 <= value <= MAX_RETENTION_DAYS):
                 raise ValueError(f"retention is 0 to {MAX_RETENTION_DAYS} days, got {value}")
+        elif key == "result_store_gb":
+            if not (isinstance(value, int) and 1 <= value <= MAX_RESULT_STORE_GB):
+                raise ValueError(f"the Result Store cap is 1 to {MAX_RESULT_STORE_GB} GB")
         elif key == "agent_count":
             if not (isinstance(value, int) and 1 <= value <= MAX_AGENTS):
                 raise ValueError(f"the agent count is 1 to {MAX_AGENTS}, got {value}")
@@ -210,6 +217,7 @@ class Worlds:
 
     def configure(self, world_id: str, changes: dict[str, Any]) -> World | None:
         """Change the given settings (`name`, `monthly_budget_usd`, `run_cap`, `retention_days`,
+        `result_store_gb`,
         `agent_count`, `model`, the per-role `<role>_model`, and `skin`, `skill_packs` and
         `skill_pack_requests`, each replaced whole; Learning is who sets the last two, after
         checking them against the installs). Raises

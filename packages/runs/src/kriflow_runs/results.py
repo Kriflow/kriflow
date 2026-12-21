@@ -22,9 +22,10 @@ import json
 import os
 import re
 import shutil
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,14 @@ KEY_EXCLUDED = frozenset(
 )
 """Stage config fields that change only how a stage is gated or shown, never what it makes: left
 out of every Result Key and gate Content Hash."""
+
+KEEP_PAID = timedelta(days=90)
+"""How long a paid result stays after its last use, whatever the cap (decision 8)."""
+GRACE = timedelta(hours=1)
+"""How old a blob no row names must be before the sweep deletes it: a result being recorded
+writes its blobs before its row."""
+BIGGEST = 10
+"""How many of the biggest results the panel lists."""
 
 # ponytail: files over this size are left as copied (renders, audio); text that names a run
 # folder is far smaller. Raise it if a large text file ever needs its paths moved.
@@ -157,6 +166,9 @@ class Results:
         self.data_dir = data_dir
         self.facts = facts
         """Set by the composition root."""
+        self.paid: Callable[[StageResult], bool] = lambda _result: False
+        """Whether a result was made by a tool its package's Manifest marks `paid`; set by the
+        composition root. A result that spent money counts as paid either way."""
         self.packs: Callable[[str], dict[str, str]] = lambda _world_id: {}
         """A world's pinned Skill Packs as a swarm stage starting now would load them; set by
         the composition root. A reuse lookup keys a swarm stage with them, as its record will."""
@@ -494,6 +506,95 @@ class Results:
             assumed[j] = found
         return bool(assumed)
 
+    # The panel and the sweep (never Standing Answers: they are the owner's record)
+
+    def _sizes(self, world_id: str) -> dict[str, int]:
+        """Each stored blob's size by its name."""
+        blobs = self.blobs(world_id)
+        if not blobs.is_dir():
+            return {}
+        return {b.name: b.stat().st_size for b in blobs.iterdir() if not b.name.startswith(".")}
+
+    def stats(self, world_id: str) -> dict[str, Any]:
+        """The world's Result Store as its settings panel shows it: bytes on disk, how many
+        results, and the biggest (a blob shared by results counts in each)."""
+        sizes, rows = self._sizes(world_id), self.storage.results(world_id)
+
+        def size(r: StageResult) -> int:
+            return sum(sizes.get(b, 0) for b in {f["blob"] for f in r.files.values()})
+
+        biggest = []
+        for r in sorted(rows, key=size, reverse=True)[:BIGGEST]:
+            made = self.storage.get_run(r.run_id)
+            stage = next((s for s in made.stages if s.id == r.stage_id), None) if made else None
+            biggest.append(
+                {
+                    "key": r.key,
+                    "stage": stage.name if stage else None,
+                    "run_id": r.run_id,
+                    "run": made.name if made else None,
+                    "package": r.package,
+                    "size_bytes": size(r),
+                    "spend_usd": r.spend_usd,
+                    "created_at": r.created_at,
+                    "last_used_at": r.last_used_at,
+                }
+            )
+        return {"size_bytes": sum(sizes.values()), "results": len(rows), "biggest": biggest}
+
+    def clear(self, world_id: str, before: datetime) -> int:
+        """Drop the world's results last used before `before` that no unarchived run links,
+        then their blobs; answers how many went."""
+        linked = self.storage.linked_keys(world_id)
+        gone = [
+            r.key
+            for r in self.storage.results(world_id)
+            if r.key not in linked and _at(r.last_used_at) < before
+        ]
+        for key in gone:
+            self.storage.drop_result(world_id, key)
+        self._orphans(world_id, datetime.now(UTC))
+        return len(gone)
+
+    def sweep(self, world_id: str, now: datetime, cap_bytes: int) -> list[str]:
+        """The nightly sweep: keep every result an unarchived run links and every paid one
+        used in the last 90 days; drop the least recently used of the rest while the store is
+        above `cap_bytes`; delete blobs no row names. Answers the dropped keys."""
+        rows, sizes = self.storage.results(world_id), self._sizes(world_id)
+        named = Counter(b for r in rows for b in {f["blob"] for f in r.files.values()})
+        total = sum(sizes.get(b, 0) for b in named)
+        linked = self.storage.linked_keys(world_id)
+
+        def kept(r: StageResult) -> bool:
+            paid = r.spend_usd > 0 or self.paid(r)
+            return r.key in linked or (paid and now - _at(r.last_used_at) < KEEP_PAID)
+
+        gone = []
+        # ponytail: a blob hard-linked to a run's own file frees nothing until that run's file
+        # goes too (retention); the cap counts it anyway, so the sweep errs on dropping more.
+        for r in sorted((r for r in rows if not kept(r)), key=lambda r: r.last_used_at):
+            if total <= cap_bytes:
+                break
+            self.storage.drop_result(world_id, r.key)
+            gone.append(r.key)
+            for blob in {f["blob"] for f in r.files.values()}:
+                named[blob] -= 1
+                if not named[blob]:
+                    total -= sizes.get(blob, 0)
+        self._orphans(world_id, now)
+        return gone
+
+    def _orphans(self, world_id: str, now: datetime) -> None:
+        """Delete the blobs no row names, past their GRACE."""
+        named = {f["blob"] for r in self.storage.results(world_id) for f in r.files.values()}
+        blobs = self.blobs(world_id)
+        for blob in blobs.iterdir() if blobs.is_dir() else []:
+            if blob.name.startswith(".") or blob.name in named:
+                continue
+            # ctime: a hard link keeps its source's mtime, but linking or renaming stamps ctime
+            if now - datetime.fromtimestamp(blob.stat().st_ctime, UTC) > GRACE:
+                blob.unlink(missing_ok=True)
+
     # Standing Answers
 
     def record_answer(
@@ -529,6 +630,11 @@ class Results:
         """A Standing Answer's fields with its placeholders filled in for `run`."""
         back = [(new, old) for old, new in _placeholders(self.data_dir, run)]
         return json.loads(rewrite(canonical(answer.answer), back))
+
+
+def _at(text: str) -> datetime:
+    at = datetime.fromisoformat(text)
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def _link(source: Path, target: Path) -> None:

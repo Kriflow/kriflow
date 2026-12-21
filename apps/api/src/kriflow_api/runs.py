@@ -7,7 +7,7 @@ gate and save a finished run as a workflow."""
 import time
 from collections.abc import Callable
 from dataclasses import asdict, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
@@ -89,6 +89,35 @@ class Spend(BaseModel):
     month: str
     spent_usd: float
     monthly_budget_usd: float | None
+
+
+class StoredResult(BaseModel):
+    """One of the biggest results in a world's Result Store."""
+
+    key: str
+    stage: str | None
+    run_id: str
+    run: str | None
+    package: str | None
+    size_bytes: int
+    spend_usd: float
+    created_at: str
+    last_used_at: str
+
+
+class ResultStore(BaseModel):
+    """A world's Result Store as its settings panel shows it (ADR 0038)."""
+
+    size_bytes: int
+    results: int
+    biggest: list[StoredResult]
+    cleared: int | None = None
+    """How many results the last clear dropped."""
+
+
+class ClearResults(BaseModel):
+    older_than_days: int = Field(ge=0, le=3650)
+    """Drop the results not used in this many days that no unarchived run links."""
 
 
 class SetBudget(BaseModel):
@@ -516,6 +545,23 @@ def router(
             spent_usd=runner.storage.spent_in_month(world_id, month),
             monthly_budget_usd=world.monthly_budget_usd,
         )
+
+    @api.get("/worlds/{world_id}/results")
+    def get_results(world_id: str) -> ResultStore:
+        """The world's Result Store: bytes on disk, how many results, the biggest ones."""
+        if worlds.get(world_id) is None:
+            raise HTTPException(404, "world not found")
+        return ResultStore(**runner.results.stats(world_id))
+
+    @api.post("/worlds/{world_id}/results/clear")
+    def clear_results(world_id: str, body: ClearResults) -> ResultStore:
+        """Drop the world's results not used in `older_than_days` days, except those an
+        unarchived run links. Standing Answers are never cleared."""
+        if worlds.get(world_id) is None:
+            raise HTTPException(404, "world not found")
+        before = datetime.now(UTC) - timedelta(days=body.older_than_days)
+        cleared = runner.results.clear(world_id, before)
+        return ResultStore(**runner.results.stats(world_id), cleared=cleared)
 
     @api.post("/runs/{run_id}/fork", status_code=201, responses=ACTION_ERRORS, response_model=Run)
     def fork(run_id: str, body: Fork) -> Run | JSONResponse:

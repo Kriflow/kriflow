@@ -11,15 +11,17 @@ import { NotificationsRow } from "../Notifications";
 import { InstallRow } from "../PwaNotices";
 import { cap, piedPiper, setPiedPiper, the } from "../skin";
 import { notify } from "../Toast";
+import { size } from "./Assets";
 import { ModelSelect, useModels } from "./ModelSelect";
-import { LoginsRow } from "./Logins";
+import { LoginsRow, ago } from "./Logins";
 import { Tokens } from "./Tokens";
 
 type World = components["schemas"]["World"];
 type Spend = components["schemas"]["Spend"];
+type Store = components["schemas"]["ResultStore"];
 
-type Busy = "world" | "slack" | "danger";
-type Form = { name: string; monthly: string; runCap: string; retention: string; agents: string; model: string };
+type Busy = "world" | "slack" | "danger" | "store";
+type Form = { name: string; monthly: string; runCap: string; retention: string; agents: string; model: string; storeCap: string };
 
 /** The form as the world has it: what Save compares against to show itself. */
 const formOf = (w: World): Form => ({
@@ -29,6 +31,7 @@ const formOf = (w: World): Form => ({
   retention: String(w.retention_days ?? 90),
   agents: String(w.agent_count ?? 4),
   model: w.model ?? "",
+  storeCap: String(w.result_store_gb ?? 50),
 });
 
 /** One settings row: what it covers on the left, its panel on the right. */
@@ -51,7 +54,9 @@ export function Settings() {
   const path = { params: { path: { world_id: worldId } } };
   const [world, setWorld] = useState<World | null>(null);
   const [spend, setSpend] = useState<Spend | null>(null);
-  const [form, setForm] = useState<Form>({ name: "", monthly: "", runCap: "2", retention: "90", agents: "4", model: "" });
+  const [form, setForm] = useState<Form>({ name: "", monthly: "", runCap: "2", retention: "90", agents: "4", model: "", storeCap: "50" });
+  const [store, setStore] = useState<Store | null>(null);
+  const [olderThan, setOlderThan] = useState("30");
   const models = useModels();
   const [current, setCurrent] = useState<string | null | undefined>(undefined);
   const [draft, setDraft] = useState("");
@@ -73,6 +78,10 @@ export function Settings() {
       .then(({ data }) => setSpend(data ?? null))
       .catch(() => undefined);
     api
+      .GET("/api/worlds/{world_id}/results", path)
+      .then(({ data }) => setStore(data ?? null))
+      .catch(() => undefined);
+    api
       .GET("/api/worlds/{world_id}/notifications", path)
       .then(({ data, error }) => {
         if (error || !data) throw new Error("load failed");
@@ -88,7 +97,31 @@ export function Settings() {
 
   const bad = (text: string) => notify(text, { tone: "error" });
 
-  async function store(url: string, done: string) {
+  async function clearResults() {
+    const days = Number(olderThan);
+    const ok = await confirm({
+      title: `Clear results not used in ${days} days?`,
+      lines: [
+        "Results a run still links stay, and so do your gate answers.",
+        "A later run makes what it needs again, and pays again for paid work.",
+      ],
+      action: "Clear results",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy("store");
+    const { data, error } = await api.POST("/api/worlds/{world_id}/results/clear", {
+      ...path,
+      body: { older_than_days: days },
+    });
+    setBusy(null);
+    if (error || !data) return bad(refused(error, "Not cleared. Try again."));
+    setStore(data);
+    const n = data.cleared ?? 0;
+    notify(`Cleared ${n} ${n === 1 ? "result" : "results"}.`, { tone: "ok" });
+  }
+
+  async function storeWebhook(url: string, done: string) {
     setBusy("slack");
     const { data, error } = await api.PUT("/api/worlds/{world_id}/notifications", {
       ...path,
@@ -103,7 +136,7 @@ export function Settings() {
 
   function saveSlack(e: FormEvent) {
     e.preventDefault();
-    void store(draft, "Saved. Send a test message to check it reaches Slack.");
+    void storeWebhook(draft, "Saved. Send a test message to check it reaches Slack.");
   }
 
   // One Save for the World and Runs rows, shown only once something differs from the world. The
@@ -122,6 +155,7 @@ export function Settings() {
         model: form.model || null,
         run_cap: Number(form.runCap),
         agent_count: Number(form.agents),
+        result_store_gb: Number(form.storeCap),
       },
     });
     setBusy(null);
@@ -257,6 +291,52 @@ export function Settings() {
             </div>
           </fieldset>
         </Row>
+        <Row
+          title="Result Store"
+          about="Finished work and gate answers runs reuse instead of making or asking again. A nightly sweep keeps it under the cap."
+        >
+          <fieldset className="panel set-panel" disabled={!world}>
+            <p data-testid="store-size">
+              {store
+                ? `${size(store.size_bytes)} in ${store.results} ${store.results === 1 ? "result" : "results"}.`
+                : <Skeleton w="12em" h="1.5em" />}
+            </p>
+            {store && store.biggest.length > 0 && (
+              <ul className="asset-list" aria-label="Biggest results">
+                {store.biggest.map((r) => (
+                  <li key={r.key}>
+                    <span>{size(r.size_bytes)}</span>
+                    <span>{[r.stage ?? "a stage", r.run && `of ${r.run}`, r.package && `(${r.package})`].filter(Boolean).join(" ")}</span>
+                    <span className="faint">used {ago(r.last_used_at)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="settings-grid">
+              <div className="field">
+                <label>
+                  Cap, GB
+                  <input type="number" inputMode="numeric" min="1" max="100000" step="1" required value={form.storeCap} onChange={field("storeCap")} />
+                </label>
+                <span className="faint">
+                  Above it the sweep drops the least recently used results no run links. Paid results stay 90 days after their last use.
+                </span>
+              </div>
+              <div className="field">
+                <label>
+                  Clear results not used for, days
+                  <input type="number" inputMode="numeric" min="0" max="3650" step="1" value={olderThan} onChange={(e) => setOlderThan(e.target.value)} />
+                </label>
+                <span className="faint">Results a run still links and your gate answers always stay.</span>
+                <div className="set-save start">
+                  <button type="button" className="danger" onClick={() => void clearResults()} disabled={busy === "store" || olderThan === ""}>
+                    Clear results
+                  </button>
+                </div>
+              </div>
+            </div>
+          </fieldset>
+        </Row>
         {dirty && (
           <div className="action-bar set-savebar">
             <span className="faint">Unsaved changes</span>
@@ -301,7 +381,7 @@ export function Settings() {
                 <button
                   type="button"
                   className="danger"
-                  onClick={() => void store("", "Disconnected. Nothing goes to Slack now.")}
+                  onClick={() => void storeWebhook("", "Disconnected. Nothing goes to Slack now.")}
                   disabled={busy === "slack"}
                 >
                   Disconnect

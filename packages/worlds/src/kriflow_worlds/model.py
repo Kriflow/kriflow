@@ -5,6 +5,8 @@ from kriflow_worlds.packs import Casting
 
 RETENTION_DAYS = 90
 """How long a new world keeps run binaries. 0 keeps them forever."""
+RESULT_STORE_GB = 50
+"""How large a new world's Result Store may grow before its sweep drops unused results."""
 RUN_CAP = 2
 """How many runs of a new world execute at once."""
 AGENT_COUNT = 4
@@ -55,6 +57,9 @@ class World:
     """For each pinned pack, where its list of requests is (`file`) and which connector fills
     which request in this world (`fills`, request id to connector name). Learning sets and
     reads it; a Build Session's brief is told what follows from it."""
+    result_store_gb: int = RESULT_STORE_GB
+    """The cap of the world's Result Store; the sweep drops the least recently used unlinked,
+    unpaid results above it."""
 
     def model_for(self, role: str | None) -> str | None:
         """The role's override, else the world's model; None leaves it to the global default.

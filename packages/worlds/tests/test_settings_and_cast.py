@@ -36,6 +36,9 @@ def test_a_new_world_has_default_settings_and_each_change_is_an_event(worlds: Wo
         "world.updated",
         {"id": world.id, "monthly_budget_usd": 40.0, "run_cap": 1},
     )
+    assert world.result_store_gb == 50
+    capped = worlds.configure(world.id, {"result_store_gb": 5})
+    assert capped is not None and capped.result_store_gb == 5
     cleared = worlds.configure(world.id, {"monthly_budget_usd": None, "retention_days": 0})
     assert cleared is not None and cleared.monthly_budget_usd is None
     assert cleared.retention_days == 0
@@ -52,6 +55,8 @@ def test_a_new_world_has_default_settings_and_each_change_is_an_event(worlds: Wo
         {"run_cap": 9},
         {"retention_days": -1},
         {"retention_days": 3651},
+        {"result_store_gb": 0},
+        {"result_store_gb": 100001},
         {"agent_count": 0},
         {"agent_count": 9},
         {"agent_count": 2.5},

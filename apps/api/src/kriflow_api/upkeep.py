@@ -5,8 +5,9 @@ Needs-you page shows.
 Capability for the Outcomes of all of the world's posts, whoever made them, and records each
 post's beside its publish artifact (Memory.record_outcome), never in it, so the graph does not
 re-extract the world on every view count. `prune` deletes
-each world's run binaries older than its `retention_days` and keeps their markdown. Both are safe
-to repeat: an unchanged Outcome is not written again, a deleted file is gone. `notices_router`
+each world's run binaries older than its `retention_days` and keeps their markdown.
+`sweep_results` keeps each world's Result Store under its cap. All are safe to repeat: an
+unchanged Outcome is not written again, a deleted file is gone. `notices_router`
 lists what the operator should fix that no gate asks about.
 """
 
@@ -28,7 +29,7 @@ from kriflow_connectors import (
     setup,
 )
 from kriflow_memory import Memory
-from kriflow_runs import WorldLists
+from kriflow_runs import Results, WorldLists
 from kriflow_swarm.network import NOTICE_AFTER, Waiting
 from kriflow_worlds import Worlds
 
@@ -305,6 +306,14 @@ def network_notices(waiting: Iterable[Waiting], now: datetime) -> list[Notice]:
         )
         out[w.run_id] = Notice(kind="network", text=text, world_id=w.world_id, run_id=w.run_id)
     return list(out.values())
+
+
+def sweep_results(worlds: Worlds, results: Results, now: datetime) -> list[str]:
+    """Sweep each world's Result Store down to its cap (Results.sweep); the dropped keys."""
+    gone = []
+    for world in worlds.list_all():
+        gone += results.sweep(world.id, now, world.result_store_gb * 10**9)
+    return gone
 
 
 def prune(worlds: Worlds, memory: Memory, now: datetime) -> list[str]:

@@ -110,7 +110,7 @@ test("one Save shows only once something changed, sends the World and Runs rows 
   expect(document.querySelectorAll("main button.primary")).toHaveLength(1);
   await save.click();
   await expect.element(screen.getByText("Saved. Applies to the next run that starts.")).toBeVisible(); // a toast
-  expect(bodies).toEqual([{ name: "Bowl Cut Science", monthly_budget_usd: 25, retention_days: 30, model: "claude-sonnet-5-5", run_cap: 1, agent_count: 2 }]);
+  expect(bodies).toEqual([{ name: "Bowl Cut Science", monthly_budget_usd: 25, retention_days: 30, model: "claude-sonnet-5-5", run_cap: 1, agent_count: 2, result_store_gb: 50 }]);
   await expect.element(screen.getByTestId("spent")).toHaveTextContent("Spent this month: $1.50, an estimate of $25.00.");
   await expect.element(save).not.toBeInTheDocument();
   expect(router.state.location.pathname).toBe("/worlds/world_1/settings");
@@ -222,4 +222,36 @@ test("while the world loads, its line, spend and Slack state are skeletons, not 
   // number pads on a phone
   await expect.element(screen.getByRole("spinbutton", { name: "Monthly budget, dollars" })).toHaveAttribute("inputmode", "decimal");
   await expect.element(screen.getByRole("spinbutton", { name: "Run cap" })).toHaveAttribute("inputmode", "numeric");
+});
+
+test("the Result Store row shows its size and biggest results, and clears after asking", async () => {
+  const bodies: unknown[] = [];
+  const big = {
+    key: "k1", stage: "takes", run_id: "run_1", run: "Cat short", package: "eleven", size_bytes: 2_500_000,
+    spend_usd: 0.4, created_at: new Date().toISOString(), last_used_at: new Date().toISOString(),
+  };
+  const calls = fakeFetch({
+    "GET /api/worlds/world_1": () => Response.json({ ...video, result_store_gb: 50 }),
+    "GET /api/worlds/world_1/notifications": () => Response.json({ slack_webhook: null }),
+    "GET /api/worlds/world_1/results": () => Response.json({ size_bytes: 3_000_000, results: 2, biggest: [big], cleared: null }),
+    "POST /api/worlds/world_1/results/clear": async (req) => {
+      bodies.push(await req.json());
+      return Response.json({ size_bytes: 2_500_000, results: 1, biggest: [big], cleared: 1 });
+    },
+  });
+  const { screen } = await mountAt("/worlds/world_1/settings");
+  const row = screen.getByRole("region", { name: "Result Store" });
+  await expect.element(row.getByTestId("store-size")).toHaveTextContent("3.0 MB in 2 results.");
+  await expect.element(row.getByRole("list", { name: "Biggest results" })).toMatchTextContent(/2\.5 MB.*takes of Cat short \(eleven\).*used just now/);
+  await expect.element(row.getByRole("spinbutton", { name: "Cap, GB" })).toHaveValue(50);
+
+  await row.getByRole("spinbutton", { name: "Clear results not used for, days" }).fill("7");
+  await row.getByRole("button", { name: "Clear results" }).click();
+  expect(await answerConfirm(screen, "Cancel")).toMatch(/not used in 7 days.*gate answers/);
+  expect(calls).not.toContain("POST /api/worlds/world_1/results/clear");
+  await row.getByRole("button", { name: "Clear results" }).click();
+  await answerConfirm(screen, "Clear results");
+  await expect.element(screen.getByText("Cleared 1 result.")).toBeVisible();
+  await expect.element(row.getByTestId("store-size")).toHaveTextContent("2.5 MB in 1 result.");
+  expect(bodies).toEqual([{ older_than_days: 7 }]);
 });
