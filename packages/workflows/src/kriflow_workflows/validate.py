@@ -187,7 +187,9 @@ def validate(
                             stage.name,
                         )
                     )
-                elif not any(isinstance(s, GateStage) for s in model.stages[earlier[0] : index]):
+                elif not stage.unattended and not any(
+                    isinstance(s, GateStage) for s in model.stages[earlier[0] : index]
+                ):
                     out.append(
                         Violation(
                             "from_without_gate",
