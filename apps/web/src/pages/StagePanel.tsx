@@ -5,7 +5,7 @@ import { api } from "../api/client";
 import { type Agent, type ArtifactFile, type LogEntry, outcomeOf, type Verdict } from "../api/events";
 import { type Connector, type Connectors, labelOf } from "../api/connectors";
 import { choosable, RECORD, underReview } from "../api/answer";
-import { type Call, clock, decisionLine, money, plainError, type Run, took } from "../api/runs";
+import { type Call, clock, decisionLine, money, plainError, refusal, type Run, took } from "../api/runs";
 import { Icon } from "../Icon";
 import { Media } from "../Media";
 import type { components } from "../api/schema";
@@ -21,6 +21,7 @@ import { ActivityViews } from "./Transcript";
 import { MessageBox, messageable } from "./Message";
 import { AttemptPin, AttemptTabs, attemptLog, causeOf, attemptSeconds, FollowUpBox, followable, useAttemptFiles, useAttempts } from "./Attempts";
 import { cap } from "../skin";
+import { RunRef } from "./Runs";
 
 type Stage = Run["stages"][number];
 type Proposal = components["schemas"]["Proposal"];
@@ -537,7 +538,38 @@ function GatePanel({ run, stage, open, artifacts, worldId }: { run: Run; stage: 
           {decisionLine(d)}
         </p>
       ))}
+      {decisions.at(-1)?.reused_from?.standing_answer ? <ReusedAnswer run={run} stage={stage} from={decisions.at(-1)!.reused_from!} /> : null}
       {decisions.length === 0 && stage.status !== "waiting" && <p className="faint">Not reached yet.</p>}
+    </div>
+  );
+}
+
+/** Who gave the Standing Answer a gate reused, when and in which run (ADR 0038), and "Ask me
+ * again", which opens the gate for you (in a new run when this one has ended). */
+function ReusedAnswer({ run, stage, from }: { run: Run; stage: Stage; from: Record<string, unknown> }) {
+  const [said, setSaid] = useState<ReactNode>(null);
+  const age = took(Math.max(0, (Date.now() - Date.parse(String(from.at))) / 1000));
+  async function again() {
+    const { data, error, response } = await api.POST("/api/runs/{run_id}/stages/{stage_id}/ask-again", {
+      params: { path: { run_id: run.id, stage_id: stage.id } },
+    });
+    if (!data) return setSaid(refusal(error, response, "It could not be asked again"));
+    const fork = data.fork;
+    setSaid(fork ? <RunRef label="Asked again. It waits for you in" run={fork} /> : "Asked again. It waits for you here.");
+  }
+  return (
+    <div data-testid="decision-reused">
+      <p className="faint">
+        Given by {from.by ? String(from.by) : "you"} {age} ago in{" "}
+        <Link to="/worlds/$worldId/runs/$runId" params={{ worldId: run.world_id, runId: String(from.run_id) }}>
+          that run
+        </Link>
+        , for the same content. No one was asked this time.
+      </p>
+      <button type="button" onClick={() => void again()}>
+        Ask me again
+      </button>
+      {said && <p role="status">{said}</p>}
     </div>
   );
 }

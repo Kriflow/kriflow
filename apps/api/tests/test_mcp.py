@@ -455,7 +455,7 @@ async def test_an_mcp_client_reads_a_run_proposes_applies_and_lists_its_changes(
         async with Client(tools_of(app)) as client:
             names = {t.name for t in (await client.list_tools()).tools}
             assert {"read_run_file", "propose_run_change", "apply_run_change"} <= names
-            assert {"list_run_changes", "ask_run"} <= names
+            assert {"list_run_changes", "ask_run", "ask_again"} <= names
 
             got = (await client.call_tool("get_run", {"run_id": run["id"]})).structured_content
             assert got and got["revision"] == run["revision"]

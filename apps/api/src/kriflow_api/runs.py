@@ -691,6 +691,18 @@ def router(
         check's violations."""
         return act(lambda: runner.apply(run_id, body.value(), body.revision, OPERATOR))
 
+    @api.post(
+        "/runs/{run_id}/stages/{stage_id}/ask-again",
+        status_code=201,
+        responses={**ACTION_ERRORS, 422: {}},
+    )
+    def ask_again(run_id: str, stage_id: str) -> AppliedChange:
+        """ "Ask me again" (ADR 0038): open the gate for a person, even where a Standing Answer
+        fits, as a Rerun of it; their answer is the one reused from then on. On a run that has
+        ended it opens in the Fork it continues in, `fork`. 409 when the run cannot go back to
+        it now, 422 for a stage that is no gate."""
+        return act(lambda: runner.ask_again(run_id, stage_id, OPERATOR))
+
     @api.post("/runs/{run_id}/messages", status_code=201, responses={**ACTION_ERRORS, 422: {}})
     def send_message(run_id: str, body: StageMessage) -> AppliedChange:
         """Send a Message to the running stage's agents, recorded as a Run Change of kind

@@ -144,3 +144,36 @@ test("a Reused stage says so, links the run that made it with its age and saving
   expect(screen.getByRole("button", { name: "Ask for a change" }).query()).toBeNull();
   await vi.waitFor(() => expect(asked).toMatchObject([{ kind: "rerun" }]));
 });
+
+test("a gate a Standing Answer answered says so, names who gave it and where, and asks again on request", async () => {
+  const at = new Date(Date.now() - 3 * 3600_000).toISOString();
+  const from = { standing_answer: "sta_1", run_id: "run_0", stage_id: "stage_x", by: null, at };
+  const decision = { id: "d1", stage_index: 0, stage_name: "review", kind: "approve", choice: null, note: "Good pace.", send_back_to: null, path: "/x", decided_at: at, reused_from: from };
+  const answered = { ...run("done", [stage(0, "review", "gate", "done", { ask: "Good?" })]), decisions: [decision] };
+  const asked: string[] = [];
+  fakeFetch({
+    "GET /api/runs/run_1": () => Response.json(answered),
+    "GET /api/runs/run_1/artifacts": () => Response.json([]),
+    "POST /api/runs/run_1/stages/stage_0/ask-again": (req) => {
+      asked.push(req.url);
+      return Response.json({ fork: { id: "run_2", world_id: "world_1", name: "Short" } }, { status: 201 });
+    },
+  });
+  const { screen } = await mountAt("/worlds/world_1/runs/run_1?stage=stage_0");
+  await expect.element(screen.getByTestId("decision")).toHaveTextContent("Approved earlier, reused. You approved. Your note: Good pace.");
+  const reused = screen.getByTestId("decision-reused");
+  await expect.element(reused).toMatchTextContent(/Given by you 3 h 0 min ago in that run, for the same content\. No one was asked this time\./);
+  await expect.element(reused.getByRole("link", { name: "that run" })).toHaveAttribute("href", "/worlds/world_1/runs/run_0");
+  await reused.getByRole("button", { name: "Ask me again" }).click();
+  await expect.element(reused.getByRole("status")).toMatchTextContent(/Asked again\. It waits for you in\s*Short/);
+  expect(asked).toHaveLength(1);
+});
+
+test("a confirm gate that answered itself says there was nothing to spend", async () => {
+  const decision = { id: "d1", stage_index: 0, stage_name: "spend", kind: "confirm", choice: null, note: "", send_back_to: null, path: "/x", decided_at: ts, reused_from: { auto: "nothing to spend" } };
+  const answered = { ...run("done", [stage(0, "spend", "gate", "done", { ask: "Spend?" })]), decisions: [decision] };
+  fakeFetch({ "GET /api/runs/run_1": () => Response.json(answered), "GET /api/runs/run_1/artifacts": () => Response.json([]) });
+  const { screen } = await mountAt("/worlds/world_1/runs/run_1?stage=stage_0");
+  await expect.element(screen.getByTestId("decision")).toHaveTextContent("It confirmed itself: nothing to spend. Every step after it up to the next gate was Reused.");
+  expect(screen.getByTestId("decision-reused").query()).toBeNull();
+});

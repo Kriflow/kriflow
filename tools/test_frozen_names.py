@@ -42,6 +42,8 @@ DBOS_NAMES = {
     "swarmify.parent_of",
     "swarmify.resettled",
     "swarmify.preflight",
+    "swarmify.standing",
+    "swarmify.stand_in",
 }
 
 

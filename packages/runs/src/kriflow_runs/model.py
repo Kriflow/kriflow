@@ -168,6 +168,10 @@ class Decision:
     (the reason may be "")."""
     titles: dict[str, str] = field(default_factory=dict)
     """The title of each card named above, by path, as the decision artifact lists them."""
+    reused_from: dict[str, Any] | None = None
+    """An answer no one gave in this run (ADR 0038): a Standing Answer replayed,
+    `{standing_answer, run_id, stage_id, by, at}` naming who gave it, when and in which run; or
+    `{auto: "nothing to spend"}`, a confirm gate that answered itself. None otherwise."""
 
     def cards(self) -> dict[str, Any]:
         """The pick's cards as the decision row stores them."""
