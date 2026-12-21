@@ -1561,11 +1561,25 @@ def _execute(run_id: str, index: int) -> bool | str:
         )
     try:
         raised = call(run, stage_id, stage)
-        return raised if isinstance(raised, str) else bool(raised)
     except OverBudget:
         if runner.storage.stop_of(run_id):  # read in the step, so a replay sees the same answer
             raise _Halted() from None
         raise
+    if not raised:
+        _record(runner, run_id, index)
+    return raised if isinstance(raised, str) else bool(raised)
+
+
+def _record(runner: Runner, run_id: str, index: int) -> None:
+    """Store the finished stage's result in its world's Result Store (ADR 0038, record only),
+    inside the step that ran it. A failure to record is logged and never fails the stage."""
+    try:
+        run = runner.storage.get_run(run_id)  # as it stands now: the Skill Packs it loaded
+        if run is not None:
+            spent = runner.stage_spend(run_id).get(run.stages[index].id, 0.0)
+            runner.results.record(run, index, spent)
+    except Exception:
+        log.exception("could not record the result of stage %s of %s", index, run_id)
 
 
 def _not_stopped(runner: Runner, run_id: str) -> None:

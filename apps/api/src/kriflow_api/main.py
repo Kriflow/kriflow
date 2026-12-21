@@ -85,6 +85,7 @@ from kriflow_connectors import (
     build_session,
     publish,
     resources,
+    setup,
 )
 from kriflow_connectors import MIGRATIONS as CONNECTORS_MIGRATIONS
 from kriflow_connectors import Connector as ConnectorDef
@@ -1244,6 +1245,37 @@ def create_app(
     runner.check = runs.checker(workflow_svc)
     runner.check_text = text_check(registry, pins)
     runner.stage_spend = stage_spend
+
+    def key_facts(run: Run, stage: StageDef) -> dict[str, Any]:
+        """What a stage's Result Key reads of other contexts (ADR 0038): a swarm stage's
+        models as they resolve now, a connector stage's package at the version its run
+        recorded, its epoch and listed non-secret Settings, and its tool's Cache Policy."""
+        if stage.type == "swarm":
+            world = world_svc.get(run.world_id)
+            staged = stage.config.get("model")
+            members = world_svc.cast(run.world_id, stage.config.get("agents") or 1) or []
+            roles = {m.role for m in members} or {"worker"}
+            return {
+                "models": sorted(
+                    {staged or (world.model_for(r) if world else None) or default_model()
+                     for r in roles}
+                )
+            }  # fmt: skip
+        if stage.type != "connector":
+            return {}
+        recorded = pins(run)
+        called = registry.find(run.world_id, str(stage.config.get("calls", "")), recorded)
+        if called is None or called.version is None:
+            return {}
+        manifest = called.manifest
+        tool = str((stage.config.get("params") or {}).get("tool") or called.name)
+        values: dict[str, Any] = {}
+        if (manifest.get("cache") or {}).get("settings"):
+            _, shared, own = registry.setup_values(run.world_id, called.name, called.version)
+            values = setup.resolve(manifest, shared, own)
+        return setup.cache_facts(manifest, called.version, tool, values)
+
+    runner.results.facts = key_facts
     runner.offered = lambda run, index: [
         c.path for c in remote.offered(agents.run_artifacts(memory, run, index))
     ]

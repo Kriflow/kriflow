@@ -1,0 +1,406 @@
+"""Result Keys, the Result Store and Standing Answers (Disposable Runs, ADR 0038).
+
+A stage's Result Key hashes everything its result depends on: its type and config (minus the
+fields that only gate or show it, `KEY_EXCLUDED`), the identities of what it reads, what the
+composition root knows of it (`Facts`: a connector's package and version, an agent stage's
+models), the Skill Packs the run recorded for an agent stage, and the note that started this
+visit. A connector stage reads its declared inputs; an agent stage, a retro and a gate read
+everything before them, so they key on every earlier finished stage's identity.
+
+Files are stored normalized: a text file's run id, stage ids, run folder and frontmatter
+`created:` become placeholders, so the same artifact made by two runs is one blob, and filled in
+again when a result is laid into another run (the rewrite a Fork does, #672). Files above
+`REWRITE_BYTES`, and other binaries, are stored byte for byte; the large ones are hard links.
+
+Phase 1 records only: every finished stage and every person's gate answer. Nothing reads them
+back into a run yet. Everything here works from stored rows and files alone, so a backfill can
+key old runs.
+"""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from kriflow_kernel import new_id, scrub
+from kriflow_kernel.hashing import canonical, content_hash, file_digest
+from kriflow_runs.model import Decision, Run, StageDef, StageResult, StandingAnswer
+from kriflow_runs.ports import Storage
+
+KEY_EXCLUDED = frozenset(
+    {
+        "unattended",
+        "labels",
+        "budget_usd",
+        "budget_warn_usd",
+        "max_send_backs",
+        "approve",
+        "entry",
+        "reuse",
+    }
+)
+"""Stage config fields that change only how a stage is gated or shown, never what it makes: left
+out of every Result Key and gate Content Hash."""
+
+# ponytail: files over this size are left as copied (renders, audio); text that names a run
+# folder is far smaller. Raise it if a large text file ever needs its paths moved.
+REWRITE_BYTES = 4 * 1024 * 1024
+
+Facts = Callable[[Run, StageDef], dict[str, Any]]
+"""(run, stage) to what the composition root knows that a stage's key depends on, read from
+other contexts: for a connector stage the package `name`, `version` (its `[cache] epoch` when
+it declares one) and its non-secret `settings` listed in `[cache] settings`, plus `cache`, the
+called tool's Cache Policy (`pure` or `never`), which is not keyed; for a swarm stage the
+`models` it resolves to. Never a Credential or a secret Setup value."""
+
+
+def no_facts(_run: Run, _stage: StageDef) -> dict[str, Any]:
+    return {}
+
+
+def run_folder(data_dir: Path, run: Run) -> Path:
+    return data_dir / "worlds" / run.world_id / "runs" / run.id
+
+
+def stage_folder(data_dir: Path, run: Run, index: int) -> Path:
+    """`<data>/worlds/<world>/runs/<run>/<stage id>`, the folder Memory keeps the stage's notes
+    and artifacts in, so the run's record sits together (ADR 0001)."""
+    return run_folder(data_dir, run) / run.stages[index].id
+
+
+def rewrite(data: bytes, pairs: list[tuple[bytes, bytes]]) -> bytes:
+    """`data` with each old value replaced by its new one, in order."""
+    for old, new in pairs:
+        data = data.replace(old, new)
+    return data
+
+
+_FRONT = re.compile(rb"\A---\r?\n.*?^---", re.S | re.M)
+_CREATED = re.compile(rb"^(created:[ \t]*[\"']?)[^\"'\r\n]*", re.M)
+CREATED = b"{kriflow:created}"
+
+
+def _placeholders(data_dir: Path, run: Run) -> list[tuple[bytes, bytes]]:
+    """The run's own values, each to its placeholder: its folder first (it holds the run id)."""
+    pairs = [
+        (str(run_folder(data_dir, run)).encode(), b"{kriflow:run_folder}"),
+        (run.id.encode(), b"{kriflow:run}"),
+    ]
+    return pairs + [(s.id.encode(), f"{{kriflow:stage:{s.index}}}".encode()) for s in run.stages]
+
+
+def normalize(data: bytes, data_dir: Path, run: Run) -> bytes:
+    """A text file as the Result Store keeps it: the run's ids, folder and frontmatter
+    `created:` as placeholders."""
+    data = rewrite(data, _placeholders(data_dir, run))
+    front = _FRONT.match(data)
+    if front is None:
+        return data
+    head = _CREATED.sub(lambda m: m.group(1) + CREATED, front.group(0), count=1)
+    return head + data[front.end() :]
+
+
+def denormalize(data: bytes, data_dir: Path, run: Run) -> bytes:
+    """A stored text file laid into `run`: its placeholders filled with `run`'s values, and
+    `created:` with now."""
+    back = [(new, old) for old, new in _placeholders(data_dir, run)]
+    return rewrite(data, back).replace(CREATED, datetime.now(UTC).isoformat().encode())
+
+
+def _text(data: bytes) -> bool:
+    try:
+        data.decode()
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def keyed(config: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in config.items() if k not in KEY_EXCLUDED}
+
+
+def answer_of(decision: Decision, data_dir: Path, run: Run) -> dict[str, Any]:
+    """A gate answer's fields minus who, when and ids, its paths' run and stage ids as
+    placeholders: what a Standing Answer keeps and an answer's hash covers."""
+    fields = {
+        "kind": decision.kind,
+        "choice": decision.choice,
+        "note": decision.note,
+        "send_back_to": decision.send_back_to,
+        "artifact": decision.artifact,
+        "publish": decision.publish,
+        "artifacts": decision.artifacts,
+        "parked": decision.parked,
+        "rejected": decision.rejected,
+    }
+    return json.loads(normalize(canonical(fields), data_dir, run))
+
+
+def _skip(path: Path) -> bool:
+    return any(p in ("node_modules", ".git") for p in path.parts)
+
+
+class Results:
+    """The Result Store of every world under `data_dir`, and its Standing Answers."""
+
+    def __init__(self, storage: Storage, data_dir: Path, facts: Facts = no_facts) -> None:
+        self.storage = storage
+        self.data_dir = data_dir
+        self.facts = facts
+        """Set by the composition root."""
+
+    def blobs(self, world_id: str) -> Path:
+        return self.data_dir / "worlds" / world_id / "results" / "blobs"
+
+    # Identities
+
+    def _file(self, file: Path, run: Run) -> tuple[str, bool, bytes | None]:
+        """A file's blob hash, whether it is stored raw, and its normalized bytes when not."""
+        stat = file.stat()
+        if stat.st_size <= REWRITE_BYTES:
+            data = file.read_bytes()
+            if _text(data):
+                data = normalize(data, self.data_dir, run)
+                return hashlib.sha256(data).hexdigest(), False, data
+            return hashlib.sha256(data).hexdigest(), True, None
+        known = self.storage.blob_hash(str(file), stat.st_size, stat.st_mtime_ns)
+        if known is None:
+            known = file_digest(file).hex()
+            self.storage.set_blob_hash(str(file), stat.st_size, stat.st_mtime_ns, known)
+        return known, True, None
+
+    def _files(self, run: Run, index: int) -> list[tuple[str, Path]]:
+        folder = stage_folder(self.data_dir, run, index)
+        if not folder.is_dir():
+            return []
+        found = [
+            (f.relative_to(folder).as_posix(), f)
+            for f in folder.rglob("*")
+            if f.is_file() and not f.is_symlink() and not _skip(f.relative_to(folder))
+        ]
+        return sorted(found)
+
+    def result_hash(self, run: Run, index: int) -> str:
+        """The identity of what a stage left in its folder: its files' paths to blob hashes."""
+        return content_hash({rel: self._file(f, run)[0] for rel, f in self._files(run, index)})
+
+    def _answer_hash(self, run: Run, index: int) -> str:
+        decided = [d for d in run.decisions if d.stage_index == index]
+        if not decided:  # settled with no answer (a closure)
+            return content_hash({"settled": index})
+        return content_hash(answer_of(decided[-1], self.data_dir, run))
+
+    def _identity(self, run: Run, index: int) -> str | None:
+        """An earlier finished stage as a later agent stage or gate reads it: a gate by its
+        answer, a made and reusable stage (swarm, workflow, a `pure` tool) by its result, a
+        stage that always runs (any other tool) by its key, what it was asked. None for one
+        that did not finish, or a retro (about the run itself)."""
+        stage = run.stages[index]
+        if stage.status != "done" or stage.type == "retro":
+            return None
+        if stage.type == "gate":
+            return self._answer_hash(run, index)
+        if stage.type == "connector":
+            definition = StageDef(stage.name, stage.type, stage.config)
+            if self.facts(run, definition).get("cache") != "pure":
+                return self.stage_key(run, index)[0]
+        return self.result_hash(run, index)
+
+    def _earlier(self, run: Run, index: int) -> list[Any]:
+        given = run_folder(self.data_dir, run) / "given"
+        files = sorted(f for f in given.rglob("*") if f.is_file()) if given.is_dir() else []
+        ids: list[Any] = [
+            {"given": f.relative_to(given).as_posix(), "id": self._file(f, run)[0]} for f in files
+        ]
+        for j in range(index):
+            if (found := self._identity(run, j)) is not None:
+                ids.append(found)
+        return ids
+
+    def _input(self, run: Run, index: int, name: str) -> str | None:
+        """A declared input's identity: the newest file of that name the run was given or an
+        earlier stage left, by its normalized content; a gate's decision.md by its answer."""
+        folders = [(None, run_folder(self.data_dir, run) / "given")]
+        folders += [(j, stage_folder(self.data_dir, run, j)) for j in range(index)]
+        found: list[tuple[float, int | None, Path]] = []
+        for j, folder in folders:
+            if not folder.is_dir():
+                continue
+            for f in folder.rglob("*"):
+                again = name == "decision.md" and re.fullmatch(r"decision-\d+\.md", f.name)
+                if f.is_file() and (f.name == name or again):
+                    found.append((f.stat().st_mtime, j, f))
+        if not found:
+            return None
+        _, j, file = max(found, key=lambda x: x[0])
+        if j is not None and run.stages[j].type == "gate" and file.name.startswith("decision"):
+            return self._answer_hash(run, j)
+        return self._file(file, run)[0]
+
+    # Keys
+
+    def key_input(self, run: Run, index: int) -> dict[str, Any]:
+        """Everything the stage at `index` makes its result from, as its key hashes it,
+        scrubbed of every secret the stage or its run holds."""
+        stage = run.stages[index]
+        definition = StageDef(stage.name, stage.type, stage.config)
+        facts = {k: v for k, v in self.facts(run, definition).items() if k != "cache"}
+        made: dict[str, Any] = {
+            "type": stage.type,
+            "config": keyed(stage.config),
+            "facts": facts,
+        }
+        if stage.type == "connector":
+            names = [stage.config.get("input"), *(stage.config.get("inputs") or [])]
+            made["inputs"] = {str(n): self._input(run, index, str(n)) for n in names if n}
+            source = (stage.config.get("params") or {}).get("from")
+            if source:
+                origin = next((s.index for s in run.stages[:index] if s.name == source), None)
+                made["from"] = None if origin is None else self.result_hash(run, origin)
+        else:
+            made["earlier"] = self._earlier(run, index)
+        if stage.type == "swarm":
+            made["skill_packs"] = run.skill_packs
+        cause = run.visit_cause(stage.name)
+        made["cause"] = {"kind": cause.kind, "note": cause.note} if cause else None
+        return scrub.value(made, stage.id, run.id, run.world_id)
+
+    def stage_key(self, run: Run, index: int) -> tuple[str, dict[str, Any]]:
+        """The stage's Result Key and the key input it hashes."""
+        made = self.key_input(run, index)
+        return content_hash(made), made
+
+    def gate_hash(
+        self, run: Run, index: int, preview: dict[str, Any] | None = None
+    ) -> tuple[str, str]:
+        """The gate at `index`'s key and the Content Hash of what it shows: its own config,
+        every earlier stage's identity (the files it offers come from them) and, before a
+        publish stage, the preview's field values as resolved."""
+        config = keyed(run.stages[index].config)
+        shown = {"gate": config, "earlier": self._earlier(run, index), "preview": preview}
+        content = content_hash(shown)
+        return content_hash({"type": "gate", "config": config, "content": content}), content
+
+    # The Result Store
+
+    def record(self, run: Run, index: int, spend_usd: float = 0.0) -> StageResult:
+        """Store what the finished stage at `index` made under its key: its files as blobs,
+        normalized text once, a large file as a hard link to the run's own."""
+        stage = run.stages[index]
+        key, made = self.stage_key(run, index)
+        blobs = self.blobs(run.world_id)
+        blobs.mkdir(parents=True, exist_ok=True)
+        files: dict[str, dict[str, Any]] = {}
+        for rel, file in self._files(run, index):
+            blob, raw, data = self._file(file, run)
+            size = file.stat().st_size
+            files[rel] = {"blob": blob, "size": size, "raw": raw}
+            target = blobs / blob
+            if target.exists():
+                continue
+            part = blobs / f".{blob}.{new_id('part')}"
+            if data is not None:
+                part.write_bytes(data)
+            elif size > REWRITE_BYTES:
+                _link(file, part)
+            else:
+                shutil.copyfile(file, part)
+            os.replace(part, target)
+        now = datetime.now(UTC).isoformat()
+        facts = made["facts"]
+        result = StageResult(
+            run.world_id,
+            key,
+            stage.type,
+            facts.get("name"),
+            facts.get("version"),
+            files,
+            content_hash({rel: f["blob"] for rel, f in files.items()}),
+            run.id,
+            stage.id,
+            spend_usd,
+            now,
+            now,
+            made,
+        )
+        self.storage.add_result(result)
+        return result
+
+    def lookup(self, world_id: str, key: str) -> StageResult | None:
+        """The world's result of `key`, only when every blob of it is still there: a missing
+        blob makes it a miss, and its row is dropped."""
+        found = self.storage.result(world_id, key)
+        if found is None:
+            return None
+        blobs = self.blobs(world_id)
+        if all((blobs / f["blob"]).is_file() for f in found.files.values()):
+            return found
+        self.storage.drop_result(world_id, key)
+        return None
+
+    def materialize(self, result: StageResult, run: Run, index: int) -> None:
+        """Lay `result`'s files into the stage folder at `index` of `run`: normalized text
+        filled in with `run`'s own values, a large file hard-linked, another binary copied."""
+        folder = stage_folder(self.data_dir, run, index)
+        blobs = self.blobs(result.world_id)
+        for rel, f in result.files.items():
+            target = folder / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.unlink(missing_ok=True)
+            blob = blobs / f["blob"]
+            if not f["raw"]:
+                target.write_bytes(denormalize(blob.read_bytes(), self.data_dir, run))
+            elif f["size"] > REWRITE_BYTES:
+                _link(blob, target)
+            else:
+                shutil.copyfile(blob, target)
+        self.storage.use_result(result.world_id, result.key, datetime.now(UTC).isoformat())
+
+    # Standing Answers
+
+    def record_answer(
+        self,
+        run: Run,
+        index: int,
+        decision: Decision,
+        preview: dict[str, Any] | None = None,
+    ) -> StandingAnswer:
+        """Store a person's answer at the gate at `index` of `run` (as it stood while it
+        waited) as a Standing Answer of the gate's key and Content Hash. `preview` is what the
+        gate showed of the publish stage after it, before any edit."""
+        gate_key, content = self.gate_hash(run, index, preview)
+        answer = StandingAnswer(
+            new_id("sta"),
+            run.world_id,
+            gate_key,
+            content,
+            answer_of(decision, self.data_dir, run),
+            decision.by,
+            decision.decided_at,
+            run.id,
+            run.stages[index].id,
+        )
+        self.storage.add_standing_answer(answer)
+        return answer
+
+    def standing_answer(self, world_id: str, gate_key: str) -> StandingAnswer | None:
+        """The world's latest Standing Answer of the gate key."""
+        return self.storage.standing_answer(world_id, gate_key)
+
+    def answer_for(self, answer: StandingAnswer, run: Run) -> dict[str, Any]:
+        """A Standing Answer's fields with its placeholders filled in for `run`."""
+        back = [(new, old) for old, new in _placeholders(self.data_dir, run)]
+        return json.loads(rewrite(canonical(answer.answer), back))
+
+
+def _link(source: Path, target: Path) -> None:
+    """A hard link, or a copy where the two are on different disks."""
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copyfile(source, target)

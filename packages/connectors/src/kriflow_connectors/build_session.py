@@ -19,6 +19,8 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
+from kriflow_kernel.hashing import file_digest
+
 BASE = "base"
 """The param naming one of the world's Templates of the package to seed from, not its starter."""
 PROJECT = "project"
@@ -102,8 +104,8 @@ def fingerprint(folder: Path) -> str:
             rel = path.relative_to(folder).as_posix()
             if rel == RECORD or path.is_symlink():
                 continue
-            with path.open("rb") as f:  # streamed: a Template may hold large models and textures
-                digest.update(f"{rel}\0".encode() + hashlib.file_digest(f, "sha256").digest())
+            # streamed: a Template may hold large models and textures
+            digest.update(f"{rel}\0".encode() + file_digest(path))
     return digest.hexdigest()
 
 

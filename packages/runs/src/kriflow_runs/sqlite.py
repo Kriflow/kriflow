@@ -25,6 +25,8 @@ from kriflow_runs.model import (
     RunLink,
     RunStageView,
     StageDef,
+    StageResult,
+    StandingAnswer,
     items_gate,
 )
 
@@ -682,6 +684,87 @@ class SqliteStorage:
     def delete_world(self, world_id: str) -> None:
         with self._conn() as conn:
             conn.execute("DELETE FROM runs WHERE world_id = ?", (world_id,))
+            conn.execute("DELETE FROM stage_results WHERE world_id = ?", (world_id,))
+            conn.execute("DELETE FROM standing_answers WHERE world_id = ?", (world_id,))
+
+    # The Result Store and Standing Answers (ADR 0038)
+
+    def add_result(self, result: StageResult) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO stage_results (world_id, key, stage_type, package,"
+                " version, files, result_hash, run_id, stage_id, spend_usd, created_at,"
+                " last_used_at, key_input) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    result.world_id, result.key, result.stage_type, result.package,
+                    result.version, json.dumps(result.files), result.result_hash, result.run_id,
+                    result.stage_id, result.spend_usd, result.created_at, result.last_used_at,
+                    json.dumps(result.key_input),
+                ),
+            )  # fmt: skip
+
+    def result(self, world_id: str, key: str) -> StageResult | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM stage_results WHERE world_id = ? AND key = ?", (world_id, key)
+            ).fetchone()
+        if row is None:
+            return None
+        data = dict(row)
+        data["files"], data["key_input"] = json.loads(row["files"]), json.loads(row["key_input"])
+        return StageResult(**data)
+
+    def drop_result(self, world_id: str, key: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "DELETE FROM stage_results WHERE world_id = ? AND key = ?", (world_id, key)
+            )
+
+    def use_result(self, world_id: str, key: str, at: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE stage_results SET last_used_at = ? WHERE world_id = ? AND key = ?",
+                (at, world_id, key),
+            )
+
+    def add_standing_answer(self, answer: StandingAnswer) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO standing_answers (id, world_id, gate_key, content_hash, answer, by,"
+                " at, run_id, stage_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    answer.id, answer.world_id, answer.gate_key, answer.content_hash,
+                    json.dumps(answer.answer), answer.by, answer.at, answer.run_id,
+                    answer.stage_id,
+                ),
+            )  # fmt: skip
+
+    def standing_answer(self, world_id: str, gate_key: str) -> StandingAnswer | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM standing_answers WHERE world_id = ? AND gate_key = ?"
+                " ORDER BY at DESC, rowid DESC LIMIT 1",
+                (world_id, gate_key),
+            ).fetchone()
+        if row is None:
+            return None
+        return StandingAnswer(**{**dict(row), "answer": json.loads(row["answer"])})
+
+    def blob_hash(self, path: str, size: int, mtime_ns: int) -> str | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT sha256 FROM blob_hashes WHERE path = ? AND size = ? AND mtime_ns = ?",
+                (path, size, mtime_ns),
+            ).fetchone()
+        return row[0] if row else None
+
+    def set_blob_hash(self, path: str, size: int, mtime_ns: int, sha256: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO blob_hashes (path, size, mtime_ns, sha256)"
+                " VALUES (?, ?, ?, ?)",
+                (path, size, mtime_ns, sha256),
+            )
 
     @staticmethod
     def _read(conn: sqlite3.Connection, run_id: str) -> Run | None:

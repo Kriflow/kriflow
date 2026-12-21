@@ -232,3 +232,27 @@ def test_each_process_gets_exactly_its_own_values_and_never_another_packages(
         assert not set(env) & (set(foreign) - set(mine))
         assert not {foreign[k] for k in set(foreign) - set(mine)} & set(env.values())
         assert "KRIFLOW_LEAK_PROBE" not in env and "a V1 key" not in env.values()
+
+
+def test_cache_facts_key_on_epoch_and_listed_settings_never_a_credential() -> None:
+    from kriflow_connectors.setup import cache_facts
+
+    config = [
+        {"key": "engine", "label": "Engine", "type": "string"},
+        {"key": "api_key", "label": "Key", "type": "string", "secret": True},
+        {"key": "debug", "label": "Debug", "type": "string"},
+    ]
+    old = {"name": "voices", "contract": 3, "config": config, "cache": {"takes": "pure"}}
+    values = {"engine": "http://tts", "api_key": "sk-live-123", "debug": "1"}
+    facts = cache_facts(old, "1.2.0", "takes", values)
+    assert facts == {"name": "voices", "version": "1.2.0", "settings": {}, "cache": "never"}
+    new = {
+        "name": "voices",
+        "contract": 5,
+        "config": config,
+        "cache": {"takes": "pure", "epoch": "1.1.0", "settings": ["engine", "api_key"]},
+    }
+    facts = cache_facts(new, "1.2.0", "takes", values)
+    assert facts["version"] == "1.1.0" and facts["cache"] == "pure"
+    assert facts["settings"] == {"engine": "http://tts"} and "sk-live" not in str(facts)
+    assert cache_facts(new, "1.2.0", "quote", values)["cache"] == "never"

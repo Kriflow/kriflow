@@ -45,8 +45,11 @@ from kriflow_runs.model import (
     RunLink,
     RunStageView,
     StageDef,
+    StageResult,
+    StandingAnswer,
 )
 from kriflow_runs.ports import Notifier, Storage
+from kriflow_runs.results import KEY_EXCLUDED, Facts, Results
 from kriflow_runs.runner import (
     DEFAULT_CAP,
     DRAIN_SECONDS,
@@ -71,6 +74,7 @@ __all__ = [
     "POSTED_CHOICES",
     "DEFAULT_CAP",
     "DRAIN_SECONDS",
+    "KEY_EXCLUDED",
     "MAX_SEND_BACKS",
     "MIGRATIONS",
     "RUN_STATUSES",
@@ -85,6 +89,7 @@ __all__ = [
     "Decision",
     "Drain",
     "Entry",
+    "Facts",
     "Gate",
     "Held",
     "Item",
@@ -102,6 +107,7 @@ __all__ = [
     "ChangeProposal",
     "PublishField",
     "PublishPreview",
+    "Results",
     "Retro",
     "Run",
     "RunChange",
@@ -114,6 +120,8 @@ __all__ = [
     "Spend",
     "SqliteStorage",
     "StageDef",
+    "StageResult",
+    "StandingAnswer",
     "StageStatus",
     "Storage",
     "Swarm",

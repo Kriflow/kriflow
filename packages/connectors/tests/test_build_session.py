@@ -3,6 +3,7 @@
 stage calling a package that requests one. The fixture package `sketch` requests one."""
 
 import copy
+import hashlib
 import os
 import shutil
 from pathlib import Path
@@ -77,6 +78,9 @@ def test_a_templates_fingerprint_is_its_files_paths_and_bytes(tmp_path: Path) ->
     (a / "node_modules/x").mkdir(parents=True)
     (a / build_session.RECORD).write_text('{"origin": "upload"}')
     assert build_session.fingerprint(a) == build_session.fingerprint(b)
+    # pinned: Templates' records and calls store it, so the shared hashing helper keeps it (#694)
+    one = hashlib.sha256(b"// one").digest()
+    assert build_session.fingerprint(a) == hashlib.sha256(b"src/index.ts\0" + one).hexdigest()
     (b / "src/index.ts").rename(b / "index.ts")
     assert build_session.fingerprint(a) != build_session.fingerprint(b)
 
