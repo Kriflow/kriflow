@@ -178,8 +178,8 @@ class Results:
             self.storage.set_blob_hash(str(file), stat.st_size, stat.st_mtime_ns, known)
         return known, True, None
 
-    def _files(self, run: Run, index: int) -> list[tuple[str, Path]]:
-        folder = stage_folder(self.data_dir, run, index)
+    def _files(self, run: Run, index: int, sub: str = "") -> list[tuple[str, Path]]:
+        folder = stage_folder(self.data_dir, run, index) / sub
         if not folder.is_dir():
             return []
         found = [
@@ -189,9 +189,11 @@ class Results:
         ]
         return sorted(found)
 
-    def result_hash(self, run: Run, index: int) -> str:
-        """The identity of what a stage left in its folder: its files' paths to blob hashes."""
-        return content_hash({rel: self._file(f, run)[0] for rel, f in self._files(run, index)})
+    def result_hash(self, run: Run, index: int, sub: str = "") -> str:
+        """The identity of what a stage left in its folder (or its subfolder `sub`): its
+        files' paths to blob hashes."""
+        found = self._files(run, index, sub)
+        return content_hash({rel: self._file(f, run)[0] for rel, f in found})
 
     def _answer_hash(self, run: Run, index: int) -> str:
         decided = [d for d in run.decisions if d.stage_index == index]
@@ -283,6 +285,14 @@ class Results:
         made = self.key_input(run, index)
         return content_hash(made), made
 
+    def part_key(self, run: Run, index: int, part: str, **made: Any) -> tuple[str, dict[str, Any]]:
+        """The key of one part of a stage, apart from its whole (a build stage's `session` and
+        `render`, ADR 0038), and its key input: `made`, scrubbed, its run values placeholders."""
+        stage = run.stages[index]
+        made = {"part": part, **json.loads(normalize(canonical(made), self.data_dir, run))}
+        made = scrub.value(made, stage.id, run.id, run.world_id)
+        return content_hash(made), made
+
     def gate_hash(
         self, run: Run, index: int, preview: dict[str, Any] | None = None
     ) -> tuple[str, str]:
@@ -296,15 +306,24 @@ class Results:
 
     # The Result Store
 
-    def record(self, run: Run, index: int, spend_usd: float = 0.0) -> StageResult:
+    def record(
+        self,
+        run: Run,
+        index: int,
+        spend_usd: float = 0.0,
+        keyed: tuple[str, dict[str, Any]] | None = None,
+        sub: str = "",
+    ) -> StageResult:
         """Store what the finished stage at `index` made under its key: its files as blobs,
-        normalized text once, a large file as a hard link to the run's own."""
+        normalized text once, a large file as a hard link to the run's own. `keyed` and `sub`
+        store one part of it, its subfolder `sub`, under a key of its own (a build stage's
+        session and render, `part_key`)."""
         stage = run.stages[index]
-        key, made = self.stage_key(run, index)
+        key, made = keyed or self.stage_key(run, index)
         blobs = self.blobs(run.world_id)
         blobs.mkdir(parents=True, exist_ok=True)
         files: dict[str, dict[str, Any]] = {}
-        for rel, file in self._files(run, index):
+        for rel, file in self._files(run, index, sub):
             blob, raw, data = self._file(file, run)
             size = file.stat().st_size
             files[rel] = {"blob": blob, "size": size, "raw": raw}
@@ -351,10 +370,11 @@ class Results:
         self.storage.drop_result(world_id, key)
         return None
 
-    def materialize(self, result: StageResult, run: Run, index: int) -> None:
-        """Lay `result`'s files into the stage folder at `index` of `run`: normalized text
-        filled in with `run`'s own values, a large file hard-linked, another binary copied."""
-        folder = stage_folder(self.data_dir, run, index)
+    def materialize(self, result: StageResult, run: Run, index: int, sub: str = "") -> None:
+        """Lay `result`'s files into the stage folder at `index` of `run` (its subfolder `sub`
+        for a part's result): normalized text filled in with `run`'s own values, a large file
+        hard-linked, another binary copied."""
+        folder = stage_folder(self.data_dir, run, index) / sub
         blobs = self.blobs(result.world_id)
         for rel, f in result.files.items():
             target = folder / rel

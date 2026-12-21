@@ -511,3 +511,102 @@ def test_the_brief_says_where_the_pinned_pack_is_and_which_lent_connector_fills_
     assert f"{where}\n{fills}\nThe package sketch this build renders with" in filled
     by_itself = "Its request render is filled by this session itself, with the pack's own skills."
     assert f"{where}\n{by_itself}\nThe package sketch this build renders with" in itself
+
+
+# A build stage's session and render keyed apart (ADR 0038), only with `reuse: true`
+
+
+def sketch_at(client: TestClient, tmp_path: Path, version: str, cache: str) -> None:
+    """The sketch fixture installed as `version`, on package contract 5 with `cache`."""
+    source = tmp_path / f"sketch-{version}"
+    shutil.copytree(Path(__file__).parents[3] / SKETCH, source)
+    toml = source / "swarmify-connector.toml"
+    text = toml.read_text().replace('version = "1.0.0"', f'version = "{version}"\ncontract = 5')
+    toml.write_text(f"{text}\n[cache]\n{cache}\n")
+    assert install(client, str(source)).status_code == 201
+
+
+def page_world(client: TestClient, version: str, flow: str) -> tuple[str, str]:
+    w = client.post("/api/worlds", json={"name": "Pages"}).json()["id"]
+    assert client.post(f"/api/worlds/{w}/connectors", json=DRAFT).status_code == 201
+    assert client.put(f"/api/worlds/{w}/packages/sketch", json={"version": version}).is_success
+    saved = client.post(f"/api/worlds/{w}/workflows", json={"yaml": flow})
+    assert saved.status_code == 201, saved.text
+    return w, saved.json()["workflow_id"]
+
+
+def ran(client: TestClient, workflow: str) -> dict:
+    run = client.post(f"/api/workflows/{workflow}/runs", json={}).json()
+    until(lambda: client.get(f"/api/runs/{run['id']}").json()["status"] in ("done", "failed"))
+    run = client.get(f"/api/runs/{run['id']}").json()
+    assert run["status"] == "done", [s.get("error") for s in run["stages"]]
+    return run
+
+
+def wrote(text: str) -> list[Any]:
+    """A session that writes page.css, as each scripted session does."""
+    return [Answer(lambda o: (Path(o.cwd) / "page.css").write_text(text)), Say("Done.")]
+
+
+def test_with_reuse_a_render_only_fix_renders_the_stored_build_with_no_new_session(
+    running: TestClient, transport: FakeTransport, script: Script, tmp_path: Path
+) -> None:
+    client = running
+    sketch_at(client, tmp_path, "1.0.1", 'session_epoch = "1.0.1"')
+    sketch_at(client, tmp_path, "1.0.2", 'session_epoch = "1.0.1"')  # a render-only fix
+    sketch_at(client, tmp_path, "1.0.3", "")  # names no session epoch: keyed by its version
+    script.scripts = [wrote("first"), wrote("third")]
+    w, workflow = page_world(client, "1.0.1", "reuse: true\n" + FLOW)
+    first = ran(client, workflow)
+    assert len(script.sessions) == 1
+
+    assert client.put(f"/api/worlds/{w}/packages/sketch", json={"version": "1.0.2"}).is_success
+    url = f"/api/workflows/{workflow}/versions"
+    saved = client.post(url, json={"yaml": "reuse: true\n" + FLOW}).json()
+    assert saved["packages"]["sketch"] == "1.0.2"
+    second = ran(client, workflow)
+    assert len(script.sessions) == 1  # no new session
+    finishes = [c for c in transport.calls if c[1] == "finish"]
+    assert len(finishes) == 2  # the render runs again, on the stored build
+    page = second["stages"][2]["id"]
+    build = tmp_path / "worlds" / w / "runs" / second["id"] / page / "build"
+    assert finishes[1][2]["site"] == str(build)
+    assert (build / "page.css").read_text() == "first" and (build / "index.html").is_file()
+    log = client.get(f"/api/runs/{second['id']}/stages/{page}/log").text
+    assert f"The build session is reused from run {first['id']}" in log
+
+    assert client.put(f"/api/worlds/{w}/packages/sketch", json={"version": "1.0.3"}).is_success
+    client.post(url, json={"yaml": "reuse: true\n" + FLOW})
+    ran(client, workflow)
+    assert len(script.sessions) == 2  # a new session version is a new session
+
+
+def test_with_reuse_a_pure_render_of_the_same_build_is_laid_in_as_made(
+    running: TestClient, transport: FakeTransport, script: Script, tmp_path: Path
+) -> None:
+    client = running
+    sketch_at(client, tmp_path, "1.0.1", 'finish = "pure"')
+    script.scripts = [wrote("first")]
+    w, workflow = page_world(client, "1.0.1", "reuse: true\n" + FLOW)
+    ran(client, workflow)
+    second = ran(client, workflow)
+    assert len(script.sessions) == 1
+    assert [c[1] for c in transport.calls].count("finish") == 1
+    page = second["stages"][2]["id"]
+    made = tmp_path / "worlds" / w / "runs" / second["id"] / page / "artifacts/page.html"
+    assert made.read_text() == "<html>published</html>"
+    [artifact] = client.get(f"/api/runs/{second['id']}/stages/{page}/artifacts").json()
+    assert artifact["name"] == "page.html"
+
+
+def test_without_reuse_every_build_stage_runs_its_session_and_render_as_before(
+    running: TestClient, transport: FakeTransport, script: Script, tmp_path: Path
+) -> None:
+    client = running
+    sketch_at(client, tmp_path, "1.0.1", 'session_epoch = "1.0.1"\nfinish = "pure"')
+    script.scripts = [wrote("first"), wrote("second")]
+    _, workflow = page_world(client, "1.0.1", FLOW)
+    ran(client, workflow)
+    ran(client, workflow)
+    assert len(script.sessions) == 2
+    assert [c[1] for c in transport.calls].count("finish") == 2
