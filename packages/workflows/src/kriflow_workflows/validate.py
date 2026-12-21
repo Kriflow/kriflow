@@ -204,9 +204,10 @@ def validate(
                     "params": stage.params,
                 }
                 out += [Violation("connector_params", p, stage.name) for p in ref.problems(config)]
-            if stage.output:
-                produced.add(stage.output)
-                swarm_made.pop(stage.output, None)
+            for name in [stage.output, *(ref.also if ref else ())]:
+                if name:
+                    produced.add(name)
+                    swarm_made.pop(name, None)
         elif isinstance(stage, WorkflowStage):
             for runs in children(stage):
                 if runs not in references and runs != workflow_id:

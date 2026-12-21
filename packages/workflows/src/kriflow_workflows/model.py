@@ -170,6 +170,9 @@ class ConnectorRef:
     of it whose build folder it renders instead of building one."""
     accepts_login: bool = False
     """Its Manifest says `[login] accepts = true`: a stage may name a World Login for it."""
+    also: Sequence[str] = ()
+    """The files its tool leaves beside a stage's output (its Manifest outputs' `also`), which
+    a later stage may take as inputs."""
 
 
 @dataclass(frozen=True)

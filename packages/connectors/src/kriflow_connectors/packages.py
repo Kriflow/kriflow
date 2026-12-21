@@ -68,7 +68,7 @@ CAPABILITIES = (
 )
 OLDEST_CONTRACT = 1
 """The oldest Package Contract this core still runs; raising it drops packages (an ADR)."""
-NEWEST_CONTRACT = 3
+NEWEST_CONTRACT = 4
 """The newest Package Contract this core knows: raised, with a line in docs/connectors.md's Package
 contracts, by any change to what a package may declare or answer."""
 FIELD_TYPES = ("string", "text", "number", "integer", "boolean", "choice", "url", "path", "oauth")
@@ -104,6 +104,14 @@ _file = {
         "media_type": {"type": "string", "pattern": _MEDIA},
     },
 }
+_output = {
+    **_file,
+    "properties": {
+        **_file["properties"],
+        # the files its tool leaves beside the stage's output, which a later stage may take
+        "also": {"type": "array", "items": {"type": "string", "pattern": "^[^/\\\\]+$"}},
+    },
+}
 
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -129,7 +137,7 @@ SCHEMA: dict[str, Any] = {
         "private_when": {"type": "object", "minProperties": 1},
         "planner_notes": _text,
         "inputs": {"type": "array", "items": _file},
-        "outputs": {"type": "array", "items": _file},
+        "outputs": {"type": "array", "items": _output},
         "types": {
             "type": "object",
             "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,39}$"},

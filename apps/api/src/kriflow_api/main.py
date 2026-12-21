@@ -232,6 +232,7 @@ def workflow_service(
                 (c.manifest or {}).get("private_when", {}),
                 "build_session" in (c.manifest or {}).get("capabilities", []),
                 accepts_login(c),
+                tuple(a for o in (c.manifest or {}).get("outputs", []) for a in o.get("also", [])),
             )
             for c in registry.list_all(world_id, pins)
         }

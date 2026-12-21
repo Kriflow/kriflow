@@ -54,6 +54,18 @@ def test_a_templates_table_naming_an_owned_folder_passes_with_its_reserved_form(
     assert check_manifest(manifest)["templates"]["folder"] == "echoes"
 
 
+def test_an_output_may_name_the_files_its_tool_leaves_beside_it() -> None:
+    manifest = read_manifest(FIXTURES / "packages/echo")
+    manifest["outputs"] = [
+        {"description": "the cut", "media_type": "video/mp4", "also": ["episode.zip"]}
+    ]
+    assert check_manifest(manifest)["outputs"][0]["also"] == ["episode.zip"]
+    for bad in (["frames/001.jpg"], [""], "episode.zip"):
+        manifest["outputs"][0]["also"] = bad
+        with pytest.raises(ManifestError, match="^outputs"):
+            check_manifest(manifest)
+
+
 def test_an_icon_is_an_svg_or_png_file_inside_the_package_and_small(tmp_path: Path) -> None:
     folder = tmp_path / "echo"
     shutil.copytree(FIXTURES / "packages/echo", folder)

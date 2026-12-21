@@ -265,7 +265,11 @@ def parse_question(output: Any) -> Question | None:
 
 
 def _files(files: list[dict[str, Any]]) -> str:
-    return "; ".join(f"{f['description']} ({f['media_type']})" for f in files)
+    def one(f: dict[str, Any]) -> str:
+        also = f", and beside it {', '.join(f['also'])}" if f.get("also") else ""
+        return f"{f['description']} ({f['media_type']}{also})"
+
+    return "; ".join(map(one, files))
 
 
 def describe(connector: Connector) -> str:
