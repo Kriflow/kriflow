@@ -52,6 +52,9 @@ out of every Result Key and gate Content Hash."""
 # folder is far smaller. Raise it if a large text file ever needs its paths moved.
 REWRITE_BYTES = 4 * 1024 * 1024
 
+Assumed = dict[int, StageResult] | None
+"""Stages taken as Reused from these results before they are laid in, by index."""
+
 Facts = Callable[[Run, StageDef], dict[str, Any]]
 """(run, stage) to what the composition root knows that a stage's key depends on, read from
 other contexts: for a connector stage the package `name`, `version` (its `[cache] epoch` when
@@ -199,11 +202,13 @@ class Results:
             return content_hash({"settled": index})
         return content_hash(answer_of(decided[-1], self.data_dir, run))
 
-    def _identity(self, run: Run, index: int) -> str | None:
+    def _identity(self, run: Run, index: int, assumed: Assumed = None) -> str | None:
         """An earlier finished stage as a later agent stage or gate reads it: a gate by its
         answer, a made and reusable stage (swarm, workflow, a `pure` tool) by its result, a
         stage that always runs (any other tool) by its key, what it was asked. None for one
         that did not finish, or a retro (about the run itself)."""
+        if assumed and index in assumed:
+            return assumed[index].result_hash
         stage = run.stages[index]
         if stage.status != "done" or stage.type == "retro":
             return None
@@ -215,20 +220,29 @@ class Results:
                 return self.stage_key(run, index)[0]
         return self.result_hash(run, index)
 
-    def _earlier(self, run: Run, index: int) -> list[Any]:
+    def _earlier(self, run: Run, index: int, assumed: Assumed = None) -> list[Any]:
         given = run_folder(self.data_dir, run) / "given"
         files = sorted(f for f in given.rglob("*") if f.is_file()) if given.is_dir() else []
         ids: list[Any] = [
             {"given": f.relative_to(given).as_posix(), "id": self._file(f, run)[0]} for f in files
         ]
         for j in range(index):
-            if (found := self._identity(run, j)) is not None:
+            if (found := self._identity(run, j, assumed)) is not None:
                 ids.append(found)
         return ids
 
-    def _input(self, run: Run, index: int, name: str) -> str | None:
+    def _input(self, run: Run, index: int, name: str, assumed: Assumed = None) -> str | None:
         """A declared input's identity: the newest file of that name the run was given or an
-        earlier stage left, by its normalized content; a gate's decision.md by its answer."""
+        earlier stage left, by its normalized content; a gate's decision.md by its answer. A
+        stage `assumed` Reused left its result's files, the newest of all."""
+        laid = [
+            f["blob"]
+            for _, result in sorted((assumed or {}).items())
+            for rel, f in result.files.items()
+            if Path(rel).name == name
+        ]
+        if laid:
+            return laid[-1]
         folders = [(None, run_folder(self.data_dir, run) / "given")]
         folders += [(j, stage_folder(self.data_dir, run, j)) for j in range(index)]
         found: list[tuple[float, int | None, Path]] = []
@@ -248,9 +262,10 @@ class Results:
 
     # Keys
 
-    def key_input(self, run: Run, index: int) -> dict[str, Any]:
+    def key_input(self, run: Run, index: int, assumed: Assumed = None) -> dict[str, Any]:
         """Everything the stage at `index` makes its result from, as its key hashes it,
-        scrubbed of every secret the stage or its run holds."""
+        scrubbed of every secret the stage or its run holds. `assumed` are stages taken as
+        Reused from these results, not yet laid in (a confirm gate looking ahead)."""
         stage = run.stages[index]
         definition = StageDef(stage.name, stage.type, stage.config)
         facts = {k: v for k, v in self.facts(run, definition).items() if k != "cache"}
@@ -261,13 +276,19 @@ class Results:
         }
         if stage.type == "connector":
             names = [stage.config.get("input"), *(stage.config.get("inputs") or [])]
-            made["inputs"] = {str(n): self._input(run, index, str(n)) for n in names if n}
+            made["inputs"] = {str(n): self._input(run, index, str(n), assumed) for n in names if n}
             source = (stage.config.get("params") or {}).get("from")
             if source:
                 origin = next((s.index for s in run.stages[:index] if s.name == source), None)
-                made["from"] = None if origin is None else self.result_hash(run, origin)
+                made["from"] = (
+                    None
+                    if origin is None
+                    else assumed[origin].result_hash
+                    if assumed and origin in assumed
+                    else self.result_hash(run, origin)
+                )
         else:
-            made["earlier"] = self._earlier(run, index)
+            made["earlier"] = self._earlier(run, index, assumed)
         if stage.type == "swarm":
             made["skill_packs"] = run.skill_packs
         cause = run.visit_cause(stage.name)
@@ -369,12 +390,13 @@ class Results:
                 shutil.copyfile(blob, target)
         self.storage.use_result(result.world_id, result.key, datetime.now(UTC).isoformat())
 
-    def reuse(self, run: Run, index: int) -> dict[str, Any] | None:
-        """Lay in the stored result of the stage at `index`, when its key has one with every
-        blob, and mark the stage Reused: the marker (who made it, its key, when, what it
-        spent), else None and nothing is written. Only a swarm stage or a connector stage whose
-        tool is `pure`; the caller rules out the rest (reuse off, a publish, a retro)."""
+    def _found(self, run: Run, index: int, assumed: Assumed = None) -> StageResult | None:
+        """The stored result the stage at `index` would be Reused from: only a stage that opts
+        in, a swarm stage or a connector stage whose tool is `pure`. None when it may not be
+        Reused or its key has no whole result."""
         stage = run.stages[index]
+        if stage.config.get("reuse") is not True:
+            return None
         if stage.type == "connector":
             definition = StageDef(stage.name, stage.type, stage.config)
             if self.facts(run, definition).get("cache") != "pure":
@@ -383,7 +405,14 @@ class Results:
             run = replace(run, skill_packs={**run.skill_packs, **self.packs(run.world_id)})
         else:
             return None
-        found = self.lookup(run.world_id, self.stage_key(run, index)[0])
+        return self.lookup(run.world_id, content_hash(self.key_input(run, index, assumed)))
+
+    def reuse(self, run: Run, index: int) -> dict[str, Any] | None:
+        """Lay in the stored result of the stage at `index`, when its key has one with every
+        blob, and mark the stage Reused: the marker (who made it, its key, when, what it
+        spent), else None and nothing is written. The caller rules out a publish."""
+        stage = run.stages[index]
+        found = self._found(run, index)
         if found is None:
             return None
         self.materialize(found, run, index)
@@ -400,6 +429,23 @@ class Results:
         }
         self.storage.set_reused(run.id, index, marker)
         return marker
+
+    def all_reused(self, run: Run, index: int, plain: Decision) -> bool:
+        """Whether every stage after the gate at `index`, up to the next gate, would be Reused
+        were the gate answered `plain`: each in turn keyed as if the ones before it were laid
+        in. False when there is no such stage."""
+        stages = list(run.stages)
+        stages[index] = replace(stages[index], status="done")
+        run = replace(run, stages=stages, decisions=[*run.decisions, plain])
+        assumed: dict[int, StageResult] = {}
+        for j in range(index + 1, len(run.stages)):
+            if run.stages[j].type == "gate":
+                break
+            found = self._found(run, j, assumed)
+            if found is None:
+                return False
+            assumed[j] = found
+        return bool(assumed)
 
     # Standing Answers
 

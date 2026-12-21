@@ -180,7 +180,7 @@ class SqliteStorage:
             conn.execute(
                 "INSERT INTO gate_decisions (id, run_id, stage_index, stage_name, kind, choice,"
                 " note, send_back_to, path, decided_at, visit, artifact, publish, answered_by,"
-                " cards) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " cards, reused_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     new_id("dec"),
                     run.id,
@@ -197,6 +197,7 @@ class SqliteStorage:
                     d["publish"],
                     d["answered_by"],
                     cards,
+                    d["reused_from"],
                 ),
             )
 
@@ -369,7 +370,8 @@ class SqliteStorage:
                 conn.execute(
                     "INSERT INTO gate_decisions (id, run_id, stage_index, stage_name, kind, choice,"
                     " note, send_back_to, path, decided_at, visit, artifact, publish, answered_by,"
-                    " cards) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " cards, reused_from)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         decision.id,
                         run_id,
@@ -386,6 +388,7 @@ class SqliteStorage:
                         json.dumps(decision.publish) if decision.publish else None,
                         decision.by,
                         json.dumps(decision.cards()) if any(decision.cards().values()) else None,
+                        json.dumps(decision.reused_from) if decision.reused_from else None,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -800,6 +803,7 @@ class SqliteStorage:
                 json.loads(d["publish"]) if d["publish"] else None,
                 d["answered_by"],
                 **(json.loads(d["cards"]) if d["cards"] else {}),
+                reused_from=json.loads(d["reused_from"]) if d["reused_from"] else None,
             )
             for d in conn.execute(
                 "SELECT * FROM gate_decisions WHERE run_id = ? ORDER BY decided_at, id", (run_id,)

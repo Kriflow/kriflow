@@ -109,6 +109,14 @@ export function clock(seconds: number): string {
 
 /** What a person decided, as one line of plain copy. */
 export function decisionLine(d: Decision): string {
+  const reused = d.reused_from;
+  if (reused?.auto) return `It confirmed itself: ${String(reused.auto)}. Every step after it up to the next gate was Reused.`;
+  const line = answerLine(d);
+  if (!reused) return line;
+  return `${d.send_back_to ? "Sent back" : "Approved"} earlier, reused. ${line}`;
+}
+
+function answerLine(d: Decision): string {
   const note = d.note ? ` Your note: ${d.note}` : "";
   const what = d.choice ? ` "${d.choice}"` : "";
   if (d.send_back_to) return `You sent it back to ${d.send_back_to}.${note}`;

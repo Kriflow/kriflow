@@ -347,6 +347,16 @@ def server(
         change = change_of(kind, stage, payload)
         return changed(lambda: control.apply(run_id, change, revision, by))
 
+    @mcp.tool(
+        description="Ask me again: open a gate a Standing Answer answered (or any answered gate)"
+        " for a person, as a Rerun of it; their answer is the one reused from then on. `stage`"
+        " is the gate's stage id. On a run that has ended it opens in the Fork named `fork`."
+    )
+    def ask_again(run_id: str, stage: str) -> dict[str, Any]:
+        run_of(run_id)
+        token = CALLER.get()
+        return changed(lambda: control.ask_again(run_id, stage, token.name if token else OPERATOR))
+
     @mcp.tool(description="List the Run Changes applied to a run, oldest first, with who and when.")
     def list_run_changes(run_id: str) -> list[dict[str, Any]]:
         return [asdict(c) for c in run_of(run_id).changes]

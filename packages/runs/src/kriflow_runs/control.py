@@ -68,6 +68,8 @@ from kriflow_runs.ports import Notifier, Storage
 from kriflow_runs.results import REWRITE_BYTES, Results, rewrite, run_folder, stage_folder
 
 log = logging.getLogger(__name__)
+NOTHING_TO_SPEND = "nothing to spend"
+"""Why a confirm gate answered itself: every stage after it up to the next gate is Reused."""
 CONTROL_TOPIC = "control"
 WAKE = {"swarmify": "wake"}
 Spend = Callable[[list[str]], float]
@@ -672,6 +674,7 @@ class RunControl:
         artifacts: list[str] | None = None,
         rejects: list[dict[str, str]] | None = None,
         person: bool = False,
+        reused: dict[str, Any] | None = None,
     ) -> Run:
         """Answer the gate the run waits at. Writes the decision artifact, then resumes the run.
         A skill gate takes only the answer of its proposal (`proposal=True`, from Learning).
@@ -688,7 +691,9 @@ class RunControl:
         pick order (the first is `artifact`); any pick gate may take `rejects`, offered cards
         each with an optional `reason`. The cards it offered and nobody picked or rejected are
         Parked. A `person`'s answer (from the web or a Remote Approval, never an agent) moves
-        the Entries the run holds to the status the gate's `entry` names for it.
+        the Entries the run holds to the status the gate's `entry` names for it. `reused`
+        marks an answer no one gave in this run (ADR 0038, see `standing`): a Standing Answer
+        moves the Entries as the person's answer did, named as theirs and reused.
 
         Raises KeyError for an unknown run, Illegal when the run is not at a gate, when the
         send-back target is not an earlier stage, on a send-back past the gate's limit, when someone
@@ -775,8 +780,11 @@ class RunControl:
                     " check it and confirm again"
                 )
         answer = "send_back" if send_back_to else "approve"
-        if person:  # refused here, before anything is written
-            self._move_entries(run, stage, answer, by, note, check=True)
+        moves, mover = person, by
+        if reused and "standing_answer" in reused:
+            moves, mover = True, f"{reused.get('by') or 'operator'}, reused"
+        if moves:  # refused here, before anything is written
+            self._move_entries(run, stage, answer, mover, note, check=True)
         decision = Decision(
             new_id("dec"),
             index,
@@ -794,6 +802,7 @@ class RunControl:
             cards.parked,
             cards.rejected,
             cards.titles,
+            reused,
         )
         decision = self._write_decision(run, decision)
         message: dict[str, Any] = {"action": "decide", "index": index}
@@ -804,8 +813,8 @@ class RunControl:
         # Moved before the send: the run may read the answer, end and free its Entries (or move
         # them `on_finish`) before this goes on. A send that fails leaves them moved, which the
         # gate's next answer moves again.
-        if person:
-            self._move_entries(run, stage, answer, by, note)
+        if moves:
+            self._move_entries(run, stage, answer, mover, note)
         try:
             self._send(run_id, message)
         except Exception:
@@ -816,6 +825,86 @@ class RunControl:
         if person and stage.type == "gate":
             self._stand(run, index, decision, showed, send_back_to)
         return self._any(run_id)  # the run may have ended already
+
+    def standing(self, run_id: str, statuses: tuple[str, ...]) -> dict[str, Any] | None:
+        """How the gate a run is opening answers itself (ADR 0038), read before it is saved
+        open, `statuses` the run's stage statuses as it opens: `answer` (a Standing Answer's
+        fields) and `from` (the Decision's `reused_from`). Only in a gate that opts in to
+        reuse: a person's latest answer to the same content, else at a confirm gate "nothing
+        to spend" when every stage after it up to the next gate would be Reused. None when a
+        person answers: reuse off, the gate asked again (a Rerun of it), or nothing fits."""
+        run = self.storage.get_run(run_id)
+        if run is None or "waiting" not in statuses:
+            return None
+        index = statuses.index("waiting")
+        stage = run.stages[index]
+        if stage.type != "gate" or stage.config.get("reuse") is not True:
+            return None
+        cause = run.visit_cause(stage.name)
+        if cause is not None and cause.kind in RERUNS:  # Ask me again
+            return None
+        stages = [replace(s, status=st) for s, st in zip(run.stages, statuses, strict=True)]
+        run = replace(run, stages=stages)
+        shown = self.preview_after(run, index)
+        if shown and shown.problems:
+            return None
+        gate_key, _ = self.results.gate_hash(run, index, shown.values() if shown else None)
+        answer = self.results.standing_answer(run.world_id, gate_key)
+        if answer is not None:
+            given = {"run_id": answer.run_id, "stage_id": answer.stage_id}
+            given |= {"standing_answer": answer.id, "by": answer.by, "at": answer.at}
+            return {"answer": self.results.answer_for(answer, run), "from": given}
+        kind = stage.config.get("kind") or "approve"
+        if kind == "confirm" and shown is None:
+            plain = Decision(new_id("dec"), index, stage.name, kind, None, "", None, "", _now())
+            if self.results.all_reused(run, index, plain):
+                return {"answer": {}, "from": {"auto": NOTHING_TO_SPEND}}
+        return None
+
+    def answer_standing(self, run_id: str, stand: dict[str, Any]) -> bool:
+        """Answer the gate the run waits at as `standing` found, through `decide`; False, with
+        nothing written, when it is refused (a send-back past the gate's limit, a card no
+        longer offered), so a person answers instead."""
+        given: dict[str, Any] = stand["answer"]
+        try:
+            run = self._run(run_id)
+            index = next(s.index for s in run.stages if s.status == "waiting")
+            confirmed = given.get("publish") or {}
+            shown = self.preview_after(run, index) if confirmed else None
+            edits = {
+                f.key: confirmed[f.key]
+                for f in (shown.fields if shown else [])
+                if f.editable and f.key in confirmed and confirmed[f.key] != f.value
+            }
+            self.decide(
+                run_id,
+                given.get("choice"),
+                given.get("note") or "",
+                given.get("send_back_to"),
+                artifact=given.get("artifact"),
+                edits=edits or None,
+                artifacts=given.get("artifacts") or None,
+                rejects=given.get("rejected") or None,
+                reused=stand["from"],
+            )
+        except (KeyError, StopIteration, ValueError):  # Illegal is a ValueError
+            log.warning("run %s asks a person: its Standing Answer was refused", run_id)
+            return False
+        return True
+
+    def ask_again(self, run_id: str, stage_id: str, by: str) -> AppliedChange:
+        """ "Ask me again" (ADR 0038): open the gate `stage_id` for a person, as a Rerun of it,
+        even where a Standing Answer fits; their answer becomes the one reused from then on. On
+        a run that has ended it opens in the Fork the Rerun starts. Raises ValueError for a
+        stage that is no gate, and as `apply` does."""
+        run = self._any(run_id)
+        if not any(s.id == stage_id and s.type == "gate" for s in run.stages):
+            raise ValueError("only a gate is asked again")
+        change = RunChange("rerun", stage_id, {})
+        proposal = self.propose(run_id, change)
+        if proposal.violations:
+            raise Illegal(proposal.violations[0])
+        return self.apply(run_id, change, proposal.revision, by)
 
     def _stand(
         self,
@@ -1810,6 +1899,7 @@ def decision_markdown(run: Run, decision: Decision) -> str:
         "artifacts": decision.artifacts or None,
         "parked": decision.parked or None,
         "rejected": decision.rejected or None,
+        "reused_from": decision.reused_from,
         "created": decision.decided_at,
     }
     lines = [f"{k}: {json.dumps(v)}" for k, v in front.items() if v is not None]
@@ -1829,6 +1919,12 @@ def decision_markdown(run: Run, decision: Decision) -> str:
     if decision.by:
         outcome = f"{outcome[:-1]}, by {decision.by}."
     body = [f"# Decision at {decision.stage_name}", "", outcome]
+    if (reused := decision.reused_from) and "standing_answer" in reused:
+        who = reused.get("by") or "the operator"
+        body += ["", f"Reused: the answer {who} gave at {reused['at']} in run {reused['run_id']}."]
+    elif reused:
+        body += ["", f"Answered itself, {reused['auto']}: every step after it to the next gate"
+                 " was Reused."]  # fmt: skip
     if decision.note:
         body += ["", f"Note: {decision.note}"]
     title = decision.titles.get

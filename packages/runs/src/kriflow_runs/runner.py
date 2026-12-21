@@ -676,6 +676,8 @@ def _go(run_id: str) -> str:
     # A run in flight before Preflight replays without it (#696).
     if DBOS.patch("preflight") and (failed := _preflight(run_id)):
         return _preflight_failed(run_id, state, failed, parent)
+    # A run in flight before Standing Answers replays without them: its gates ask (#699).
+    standing = DBOS.patch("standing-answers")
     events: list[Message] = [*_drain(run_id), Started()]
     error: str | None = None
     resumed: int | None = None  # a fan-out stage that goes on with its Items as they are
@@ -721,8 +723,13 @@ def _go(run_id: str) -> str:
             continue  # a pause sent mid-stage is saved with the stage's outcome, never before it
         # A queued run starting reads queued until its first stage holds a slot: the slot saves it.
         start = world is not None and prior == "queued" and not events and _starts(kinds, commands)
+        stand = None
+        if standing and gate_opened and not state.over_budget:
+            stand = _standing(run_id, state.stages)  # read before it opens, so none is told
         if not start:
-            _save(run_id, state, error, gate_opened)
+            _save(run_id, state, error, gate_opened and stand is None)
+        if stand is not None and not _stand_in(run_id, stand):
+            _save(run_id, state, error, True)  # refused: it opens for a person after all
         if state.status in TERMINAL:
             if parent is None and DBOS.patch("adopted-fork"):
                 parent = _parent_of(run_id)  # a Fork adopted into its family since (issue 656)
@@ -788,6 +795,24 @@ def _go(run_id: str) -> str:
         # abort reaches it once it ends (abort still cascades to the child, and cancels a
         # connector stage's long job).
         events = [*got, *_drain(run_id), outcome]
+
+
+@DBOS.step(name="swarmify.standing")
+def _standing(run_id: str, statuses: tuple[str, ...]) -> dict[str, Any] | None:
+    """How the gate the run is opening answers itself (ADR 0038), None when a person answers;
+    see RunControl.standing. A failed lookup asks a person."""
+    try:
+        return _current().standing(run_id, statuses)
+    except Exception:
+        log.exception("run %s: could not look for a Standing Answer", run_id)
+        return None
+
+
+@DBOS.step(name="swarmify.stand_in")
+def _stand_in(run_id: str, stand: dict[str, Any]) -> bool:
+    """Answer the open gate as `_standing` found; False when refused. Its answer reaches the
+    run as a person's would, on the control topic."""
+    return _current().answer_standing(run_id, stand)
 
 
 @DBOS.step(name="swarmify.preflight")

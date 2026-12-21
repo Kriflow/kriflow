@@ -694,6 +694,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/{run_id}/stages/{stage_id}/ask-again": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask Again
+         * @description "Ask me again" (ADR 0038): open the gate for a person, even where a Standing Answer
+         *     fits, as a Rerun of it; their answer is the one reused from then on. On a run that has
+         *     ended it opens in the Fork it continues in, `fork`. 409 when the run cannot go back to
+         *     it now, 422 for a stage that is no gate.
+         */
+        post: operations["ask_again_api_runs__run_id__stages__stage_id__ask_again_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{run_id}/messages": {
         parameters: {
             query?: never;
@@ -3505,6 +3528,10 @@ export interface components {
             titles?: {
                 [key: string]: string;
             };
+            /** Reused From */
+            reused_from?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** Declared */
         Declared: {
@@ -7541,6 +7568,50 @@ export interface operations {
                 "application/json": components["schemas"]["ApplyChange"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppliedChange"];
+                };
+            };
+            /** @description No such run */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The run is not in a state where this action applies */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    ask_again_api_runs__run_id__stages__stage_id__ask_again_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                stage_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             201: {
