@@ -161,7 +161,9 @@ def test_the_confirm_gate_shows_what_goes_out_and_confirming_posts_exactly_that(
     until(lambda: running.get(f"/api/runs/{run['id']}").json()["status"] == "done")
 
     name, tool, args, env = transport.calls[-1]
-    assert (name, tool, env) == ("fake_publish", "publish", FAKE_PUBLISH_ENV)
+    # its Setup env, and where its world's assets are, as every package process gets (#696)
+    own = {k: v for k, v in env.items() if not k.endswith("_ASSETS")}
+    assert (name, tool, own) == ("fake_publish", "publish", FAKE_PUBLISH_ENV)
     assert args["fields"] == vals(gate["publish"]) and args["idempotency_key"]
     assert args["input_path"].endswith(f"{run['id']}/01-render/short.mp4")
 

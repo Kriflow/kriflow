@@ -263,7 +263,10 @@ def test_a_stage_calls_its_tool_once_with_the_stage_id_as_idempotency_key(
     transport.outputs["fal_video"] = [{"url": "https://cdn/clip.mp4"}]
     call = connectors.run_stage(W, "run_1", "stage_1", STAGE)
     request = {"len": 5, "idempotency_key": "stage_1", "input": "script.md", "output": "clip.mp4"}
-    assert transport.calls == [("fal_video", "fal_video", request, {"FAL_KEY": "k"})]
+    # its Setup env, and where its world's assets are, as its tool servers get them (#696)
+    assets = str(connectors.data_dir / "worlds" / W / "assets")
+    env = {"FAL_KEY": "k", "SWARMIFY_ASSETS": assets, "KRIFLOW_ASSETS": assets}
+    assert transport.calls == [("fal_video", "fal_video", request, env)]
     assert (call.status, call.request, call.response) == (
         "done",
         request,

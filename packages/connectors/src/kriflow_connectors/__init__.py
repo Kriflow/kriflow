@@ -15,6 +15,7 @@ A long job is a tool answer carrying `job_id` and `poll`, the tool to poll with
 """
 
 import functools
+import hashlib
 import hmac
 import json
 import logging
@@ -27,6 +28,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable, Collection, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -38,7 +40,9 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 
 from kriflow_connectors import build_session, oauth, publish, resources, safefile, setup
+from kriflow_connectors import environment as files_params
 from kriflow_connectors.credentials import Credentials
+from kriflow_connectors.environment import FILES, Environment
 from kriflow_connectors.fake import FakeTransport
 from kriflow_connectors.logins import FileSecrets, Handed, Logins
 from kriflow_connectors.mcp_transport import Caller, McpTransport
@@ -85,6 +89,7 @@ from kriflow_kernel import settings as kernel_settings
 __all__ = [
     "CURVES",
     "DEFAULT_LIST",
+    "FILES",
     "KINDS",
     "MIGRATIONS",
     "STAGE_TYPES",
@@ -97,6 +102,7 @@ __all__ = [
     "Connectors",
     "ContractError",
     "Credentials",
+    "Environment",
     "FakeTransport",
     "Fixable",
     "HealthCheck",
@@ -124,6 +130,10 @@ CORE_DEFAULTS = ("python_script",)
 """The core's own default packages, installed from their folders of `connectors/`."""
 DEFAULT_LIST = Path(__file__).with_name("defaults.toml")
 """The Default List the core ships (issue 585): the packages repository and a tag per package."""
+PREFLIGHT_SECONDS = 30.0
+"""How long a Preflight call may take before it is let go, failing nothing."""
+PREFLIGHT_KEEP = 600.0
+"""How long a passing Preflight answer is kept (spec Disposable Runs, section 14)."""
 _TAG = re.compile(r"^([a-z][a-z0-9_]{0,59})-v(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$")
 
 
@@ -473,6 +483,9 @@ class Connectors:
         self._tokens = threading.Lock()
         """One refresh at a time, so a rotated refresh token is never spent twice."""
         self.defaults: dict[str, str] = {}
+        self._preflights: dict[tuple[str, ...], tuple[float, list[HealthCheck]]] = {}
+        """Preflight answers kept for PREFLIGHT_KEEP seconds, by package version, world and
+        Setup revision (`preflight`)."""
         """Default package name to the version a world is given (`install_defaults`)."""
 
     # Registry
@@ -966,9 +979,10 @@ class Connectors:
         stage: Stage | None = None,
         blocked: list[str] | None = None,
         marks: bool = True,
+        grants: Grants | None = None,
     ) -> dict[str, Any]:
         """Call one tool in a session of its own (`_open`)."""
-        with self._open(connector, env, stage, blocked, marks) as call:
+        with self._open(connector, env, stage, blocked, marks, grants=grants) as call:
             return call(tool, arguments)
 
     @contextmanager
@@ -980,6 +994,7 @@ class Connectors:
         blocked: list[str] | None = None,
         marks: bool = True,
         login: str | None = None,
+        grants: Grants | None = None,
     ) -> Iterator[Caller]:
         """A session with the connector's process, in the sandbox (`confine`); what the sandbox
         blocked is reported after each call and at the end (and added to `blocked`). A
@@ -991,7 +1006,7 @@ class Connectors:
             assert stage is not None  # only a stage names a login
             extra, handed = self._hand(connector, login, stage)
             env = dict(env)  # the login file's name joins it once placed
-        confined, sandboxed = self.confine(connector, env, stage, extra=extra)
+        confined, sandboxed = self.confine(connector, env, stage, extra=extra, grants=grants)
         if handed is not None:
             assert stage is not None
             handoff = self._place_session(connector, confined, handed, env, stage)
@@ -1143,25 +1158,51 @@ class Connectors:
         argv: list[str] | None = None,
         extra: Grants | None = None,
         session: bool = True,
+        grants: Grants | None = None,
     ) -> tuple[Confined | None, Connector]:
         """The connector with its command (or `argv`) wrapped to run in the sandbox with what it
-        may use (`grants`, plus `extra`), and where its blocked attempts land; a URL connector,
-        which runs elsewhere, as it is. Raises ConnectorError when the sandbox cannot start."""
+        may use (`grants`, made by `environment` or else here the same way, plus `extra`), and
+        where its blocked attempts land; a URL connector, which runs elsewhere, as it is. Raises
+        ConnectorError when the sandbox cannot start."""
         command = argv or connector.command
         if not command:
             return None, connector
-        grants = self.grants(connector, env, stage)
+        grants = grants or self.grants(connector, env, stage)
         if extra:
-            grants.reads += extra.reads
-            grants.writes += extra.writes
-            grants.domains += extra.domains
-            grants.env.update(extra.env)
+            grants = replace(
+                grants,
+                reads=[*grants.reads, *extra.reads],
+                writes=[*grants.writes, *extra.writes],
+                domains=[*grants.domains, *extra.domains],
+                env={**grants.env, **extra.env},
+            )
         cwd = Path(connector.folder) if connector.folder else None
         try:
             confined = self.packages.sandbox.wrap(command, cwd, grants, env, session=session)
         except SandboxUnavailable as exc:
             raise ConnectorError(f"{connector.name}: {exc}") from exc
         return confined, replace(connector, command=confined.argv, folder=str(confined.cwd))
+
+    def environment(
+        self,
+        connector: Connector,
+        stage: Stage | None = None,
+        config: dict[str, Any] | None = None,
+    ) -> Environment:
+        """What the package's process gets for its world and, given one, the run's stage (spec
+        Disposable Runs, section 15): its Setup env, where the world's assets are
+        (`SWARMIFY_ASSETS`, for a process the box starts), the call's files params
+        (`files_params.files`, with `config`'s own params) and its sandbox grants (`grants`). A
+        stage call, a Build Session's lent tools and its render, `health` and Preflight all take
+        it from here, so none is missing a key or a grant another has. Raises ConnectorError as
+        `_env` does."""
+        env = self._env(connector)
+        params = dict((config or {}).get("params") or {})
+        if connector.world_id and connector.command:
+            world = self.data_dir / "worlds" / connector.world_id
+            env.update(kernel_settings.both({"SWARMIFY_ASSETS": str(world / "assets")}))
+            params = files_params.files(world, connector.world_id, stage, config)
+        return Environment(env, params, self.grants(connector, env, stage))
 
     def grants(
         self, connector: Connector, env: Mapping[str, str], stage: Stage | None = None
@@ -1493,13 +1534,13 @@ class Connectors:
             connector = self.find(world_id, name, pins)
             if connector is None or not connector.has_server:
                 continue
-            env = self._env(connector)
             if connector.url:
-                servers[name] = {"type": "http", "url": connector.url, "headers": env}
+                headers = self._env(connector)
+                servers[name] = {"type": "http", "url": connector.url, "headers": headers}
                 continue
-            assets = str(self.data_dir / "worlds" / world_id / "assets")
-            env.update(kernel_settings.both({"SWARMIFY_ASSETS": assets}))
             where, handed = stage, None
+            made = self.environment(connector, where)
+            env = made.env
             if login is not None and accepts_login(connector) and (where := stage or run):
                 known, handed = self._hand(connector, login, where)
             elif run and not stage:  # its run's folders to read (an earlier stage's files)
@@ -1508,7 +1549,8 @@ class Connectors:
                 known = Grants(reads=[folder], env=self.identity(world_id, run))
             else:
                 known = None
-            confined, sandboxed = self.confine(connector, env, where, extra=known)
+            grants = made.grants if where == stage else None  # a login confines to `run`
+            confined, sandboxed = self.confine(connector, env, where, extra=known, grants=grants)
             assert confined is not None  # it has a command
             self._watched.append((connector, confined))
             if handed is not None and where is not None:
@@ -1562,12 +1604,64 @@ class Connectors:
         checks = self.services(connector)
         if not connector.health:
             return checks
-        answer = self._tool(connector, connector.health, {}, self._env(connector))
+        made = self.environment(connector)
+        answer = self._tool(connector, connector.health, {}, made.env, grants=made.grants)
         return checks + [
             HealthCheck(str(c.get("name", "")), bool(c.get("ok")), str(c.get("message", "")))
             for c in answer.get("checks") or []
             if isinstance(c, dict)
         ]
+
+    def preflight(self, connector: Connector) -> list[HealthCheck]:
+        """The checks that failed when the package was asked, before a run's first stage, whether
+        the run can work (spec Disposable Runs, section 14): its Manifest's `preflight` tool, else
+        its `health` tool, called as a stage's process is (`environment`) with
+        `preflight: true`. Only a check answered with `ok: false` counts: no such tool, a call
+        that errors or outlasts PREFLIGHT_SECONDS, or an answer of another shape is logged and
+        fails nothing, so a run that works today still does. A passing answer is kept for
+        PREFLIGHT_KEEP seconds per (package version, world, Setup revision); a failing one is
+        not, so a fix outside Setup (a file put back) counts at once."""
+        named = connector.manifest.get("preflight")
+        tool = named if isinstance(named, str) and named else connector.health
+        if not tool or not connector.world_id:
+            return []
+        try:
+            values = self.setups.values(connector.name, connector.world_id)
+        except PermissionError:
+            values = ({}, {})
+        revision = hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode())
+        key = (connector.name, str(connector.version), connector.world_id, revision.hexdigest())
+        now = time.monotonic()
+        if (kept := self._preflights.get(key)) and now - kept[0] < PREFLIGHT_KEEP:
+            return kept[1]
+
+        def ask() -> dict[str, Any]:
+            made = self.environment(connector)
+            arguments = {**made.params, "preflight": True}
+            return self._tool(connector, tool, arguments, made.env, grants=made.grants)
+
+        # ponytail: a call past the timeout is left to finish in its thread; its process ends
+        # with it. Cancel the session instead if hung preflights ever pile up.
+        pool = ThreadPoolExecutor(1)
+        try:
+            answer = pool.submit(ask).result(timeout=PREFLIGHT_SECONDS)
+        except Exception as exc:
+            log.warning("%s: preflight %s fails nothing: %s", connector.name, tool, exc)
+            return []
+        finally:
+            pool.shutdown(wait=False)
+        checks = answer.get("checks") if isinstance(answer, dict) else None
+        if not isinstance(checks, list):
+            log.warning("%s: preflight %s answered no checks list", connector.name, tool)
+            return []
+        failed = [
+            HealthCheck(str(c.get("name", "")), False, str(c.get("message", "")))
+            for c in checks
+            if isinstance(c, dict) and c.get("ok") is False
+        ]
+        if not failed:
+            self._preflights[key] = (now, [])
+        return failed
 
     def services(self, connector: Connector) -> list[HealthCheck]:
         """A GET of each declared Service's `health` path, one check per URL its Setting holds
@@ -1848,13 +1942,15 @@ class Connectors:
                 if why is not None:
                     raise Unsure(_ask(connector, config, why))
                 key = str(done.request.get("idempotency_key") or key)
-        env = self._env(connector)
+        made = self.environment(connector, (run_id, stage_id))
         call = done
         # One process for the call and the polls of its long job, so the sandbox it runs in,
         # and the network it grants, lasts as long as the job.
         with (
             self._held(connector, (run_id, stage_id)),
-            self._open(connector, env, (run_id, stage_id), login=login) as tool,
+            self._open(
+                connector, made.env, (run_id, stage_id), login=login, grants=made.grants
+            ) as tool,
         ):
             if call is None or call.status != "polling":
                 call = self._call(

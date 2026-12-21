@@ -10,14 +10,15 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from api_fakes import install
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kriflow_api.main import create_app, with_files
-from kriflow_connectors import ConnectorError
+from kriflow_api.main import create_app, preflight, with_files
+from kriflow_connectors import ConnectorError, HealthCheck
 from kriflow_connectors.build_session import fingerprint
 from kriflow_runs import Run, RunStageView
 
@@ -384,3 +385,30 @@ def test_inputs_are_the_newest_run_file_of_each_name_in_order(tmp_path: Path) ->
         with_files(tmp_path, run, "stage_3", {"inputs": ["script.md", "../x.md"]})
     with pytest.raises(ConnectorError, match="params.input_paths is set by the run"):
         with_files(tmp_path, run, "stage_3", {"params": {"input_paths": ["/etc/passwd"]}})
+
+
+def test_preflight_asks_each_called_package_once_at_the_recorded_version() -> None:
+    """#696: every package a stage `calls`, once, at the run's recorded pins; its failed checks
+    as `package: check: message`."""
+    called = enumerate(("eleven", "render", "eleven"))
+    run = _run()
+    run.stages[:] = [
+        *(
+            RunStageView(f"stage_{i}", i, n, "connector", "pending", config={"calls": n})
+            for i, n in called
+        ),
+        RunStageView("stage_3", 3, "pick", "gate", "pending"),
+    ]
+    found: list[tuple[str, dict[str, str]]] = []
+
+    def find(world: str, name: str, pins: dict[str, str]) -> SimpleNamespace | None:
+        found.append((name, pins))
+        return SimpleNamespace(name=name) if name != "render" else None  # not enabled: skipped
+
+    def ask(c: SimpleNamespace) -> list[HealthCheck]:
+        return [HealthCheck("key", False, "refused"), HealthCheck("quota", False, "")]
+
+    registry = SimpleNamespace(find=find, preflight=ask)
+    failed = preflight(registry, lambda _run: {"eleven": "1.2.0"})(run)  # type: ignore[arg-type]
+    assert failed == ["eleven: key: refused", "eleven: quota"]
+    assert sorted(found) == [("eleven", {"eleven": "1.2.0"}), ("render", {"eleven": "1.2.0"})]

@@ -21,6 +21,7 @@ import re
 import shutil
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
@@ -69,9 +70,8 @@ from kriflow_api import (
     workflows,
     worlds,
 )
-from kriflow_connectors import MIGRATIONS as CONNECTORS_MIGRATIONS
-from kriflow_connectors import Connector as ConnectorDef
 from kriflow_connectors import (
+    FILES,
     ConnectorError,
     Connectors,
     ConnectorTransport,
@@ -86,7 +86,10 @@ from kriflow_connectors import (
     publish,
     resources,
 )
+from kriflow_connectors import MIGRATIONS as CONNECTORS_MIGRATIONS
+from kriflow_connectors import Connector as ConnectorDef
 from kriflow_connectors import SqliteStorage as ConnectorStorage
+from kriflow_connectors import environment as files_params
 from kriflow_kernel import AGENT_TOOLS, Event, scrub, settings
 from kriflow_kernel import MIGRATIONS as KERNEL_MIGRATIONS
 from kriflow_kernel.sqlite import connect, migrate
@@ -94,7 +97,6 @@ from kriflow_learning import MIGRATIONS as LEARNING_MIGRATIONS
 from kriflow_learning import Learning
 from kriflow_learning import SqliteStorage as LearningStorage
 from kriflow_memory import (
-    ASSETS,
     DEBOUNCE,
     ArtifactFile,
     GraphIndex,
@@ -410,6 +412,30 @@ def recorded_pins(workflows: Workflows, run: Run) -> dict[str, str]:
     return version.packages if version else {}
 
 
+def preflight(
+    registry: Connectors, pins: Callable[[Run], dict[str, str]]
+) -> Callable[[Run], list[str]]:
+    """Runs asks, before a run's first stage, each package its stages call, once and at the
+    version the run's workflow version recorded (spec Disposable Runs, section 14), all at once:
+    the checks that failed, as `package: check: message`."""
+
+    def failed(run: Run) -> list[str]:
+        recorded = pins(run)
+        named = {str(s.config["calls"]) for s in run.stages if s.config.get("calls")}
+        found = [c for n in sorted(named) if (c := registry.find(run.world_id, n, recorded))]
+        if not found:
+            return []
+        with ThreadPoolExecutor(len(found)) as pool:
+            answers = list(pool.map(registry.preflight, found))
+        return [
+            f"{c.name}: {check.name}: {check.message}".rstrip(": ")
+            for c, checks in zip(found, answers, strict=True)
+            for check in checks
+        ]
+
+    return failed
+
+
 def previews(
     registry: Connectors, worlds: Worlds, pins: Callable[[Run], dict[str, str]]
 ) -> Previews:
@@ -516,44 +542,16 @@ def scrubbed(stage_id: str) -> Iterator[None]:
 
 def run_file(world_folder: Path, run: Run, name: str) -> Path:
     """The newest file called `name` any stage of the run left, for a stage's `input`."""
-    if Path(name).name != name or name in ("", ".", ".."):
-        raise ConnectorError(f"input must be a bare file name, got '{name}'")
-    found = [p for p in (world_folder / "runs" / run.id).rglob(name) if p.is_file()]
-    if name == "decision.md":  # a gate answered again writes decision-<n>.md beside it
-        again = (world_folder / "runs" / run.id).rglob("decision-*.md")
-        found += [p for p in again if p.is_file() and p.stem.removeprefix("decision-").isdigit()]
-    if not found:
-        raise ConnectorError(f"no earlier stage of this run left a file named '{name}'")
-    return max(found, key=lambda p: p.stat().st_mtime)
+    return files_params.run_file(world_folder, run.id, name)
 
 
 def with_files(world_folder: Path, run: Run, stage_id: str, config: dict[str, Any]) -> dict:
-    """A connector stage exchanges files through the run folder. `output` lands in this stage's
-    `artifacts/` (created for it), `input` is the newest run file of that name (`run_file`), as
-    is each of `inputs` (`input_paths`, in order), `assets_path` is the world's read-only
-    assets folder, and the frontmatter a sidecar needs rides along. All join the call's params.
-    Workflow YAML is Planner-authored, so a path in `output` or a run-owned key in `params` is
-    refused."""
-    params = dict(config.get("params") or {})
-    for key in ("input_path", "input_paths", "output_path", "frontmatter", "assets_path"):
-        if key in params:
-            raise ConnectorError(f"params.{key} is set by the run, not the workflow")
-    output = str(config.get("output") or "")
-    if output and (Path(output).name != output or output in (".", "..")):
-        raise ConnectorError(f"output must be a bare file name, got '{output}'")
-    if config.get("input"):
-        params["input_path"] = str(run_file(world_folder, run, str(config["input"])))
-    if config.get("inputs"):
-        params["input_paths"] = [str(run_file(world_folder, run, str(n))) for n in config["inputs"]]
-    if output:
-        out = world_folder / "runs" / run.id / stage_id / "artifacts" / output
-        out.parent.mkdir(parents=True, exist_ok=True)
-        params["output_path"] = str(out)
-    params["frontmatter"] = {"world": run.world_id, "run": run.id, "stage": stage_id}
-    assets = world_folder / ASSETS
-    assets.mkdir(parents=True, exist_ok=True)
-    params["assets_path"] = str(assets)
-    return {**config, "params": params}
+    """The stage's config with the run-owned files params (`FILES`) in its params, as the one
+    environment builder makes them (`kriflow_connectors.environment.files`)."""
+    return {
+        **config,
+        "params": files_params.files(world_folder, run.world_id, (run.id, stage_id), config),
+    }
 
 
 class SpaFiles(StaticFiles):
@@ -894,11 +892,9 @@ def create_app(
             "params": {
                 "tool": session["tool"],
                 **{k: build_session.fill(v, values) for k, v in arguments.items()},
-                **{
-                    k: params[k]
-                    for k in ("input_path", "output_path", "frontmatter", "assets_path")
-                    if k in params
-                },
+                # the files params the builder made; the render takes the first input alone,
+                # the rest were the builder's to read
+                **{k: params[k] for k in FILES if k in params and k != "input_paths"},
             },
         }
 
@@ -1242,6 +1238,7 @@ def create_app(
     runner.lists = lists_svc
     workflow_svc = workflow_service(root, registry, runner)
     runner.pin = runs.pinner(workflow_svc)
+    runner.preflight = preflight(registry, lambda run: recorded_pins(workflow_svc, run))
     registry.aborted = lambda run_id: runner.storage.stop_of(run_id) == "abort"
     registry.root_of = lambda run_id: runner.top(run).id if (run := runner.get(run_id)) else run_id
     runner.check = runs.checker(workflow_svc)

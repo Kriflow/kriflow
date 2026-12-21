@@ -86,6 +86,8 @@ def finish(root: Path) -> None:
     launched = datetime.now(UTC).isoformat()
     # two days on: past the time hold's `not_before`, whenever it was recorded
     r = make(root, clock=lambda: datetime.now(UTC) + timedelta(days=2))
+    asked: list[str] = []  # Preflight (#696): only runs that start after the deploy are asked
+    r.preflight = lambda run: asked.append(run.name) or []
     r.launch()
     try:
         assert r.schedules() == {"wf_sched": EVERY_SECOND}
@@ -113,6 +115,8 @@ def finish(root: Path) -> None:
             return any(x.status == "done" for x in fresh)
 
         wait_for(fired, 30)
+        # every recorded run replayed without it; the runs started since were asked
+        assert set(RECORDED).isdisjoint(asked) and {"Scheduled", "Child: B"} <= set(asked)
         recorded_ticks = [x for x in r.list_all("world_sched") if x.created_at <= launched]
         wait_for(lambda: all(r.get(x.id).status == "done" for x in recorded_ticks), 30)  # type: ignore[union-attr]
     finally:
