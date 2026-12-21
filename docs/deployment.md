@@ -33,6 +33,7 @@ Agent SDK bundles, linked to `/usr/local/bin/claude` for graphify.
    KRIFLOW_PORT=8000                         # optional: the host port
    KRIFLOW_PACKAGE_SOURCES=/data/sources     # optional: where local-path package installs may come from
    KRIFLOW_VAPID_SUBJECT=mailto:you@example.com  # optional: push contact, set it for iPhones
+   KRIFLOW_SANDBOX_MEMORY=48g                # optional: the sandbox's memory ceiling, see below
    # optional, else made once in /data/vapid.json: uv run python tools/vapid_keys.py
    KRIFLOW_VAPID_PUBLIC_KEY=
    KRIFLOW_VAPID_PRIVATE_KEY=
@@ -79,6 +80,15 @@ Agent SDK bundles, linked to `/usr/local/bin/claude` for graphify.
   kriflow-drain status`), reads, starts or cancels a drain by hand. The deploy command itself
   calls the old name, `swarmify-drain`, with the token as `SWARMIFY_API_TOKEN`, which every
   build has, the one it replaces too.
+- The `sandbox` service has a memory ceiling, swap included (`mem_limit` and `memswap_limit`):
+  a job that runs away (a render whose workers grow) is killed by the kernel inside that
+  container, the stage failing, instead of the whole host swapping until it stops answering, as
+  it did twice on 2026-12-21. `tools/deploy.py` sets it to three quarters of the host's RAM
+  (`/proc/meminfo`) unless `KRIFLOW_SANDBOX_MEMORY` is in `.env` or the environment (`48g`,
+  `12000m`; `0` for none), so an existing install gets it on its next deploy with no `.env`
+  change. A plain `docker compose up` reads only `.env`, and without the variable starts the
+  sandbox with no ceiling, as before: set it in `.env` on a host deployed by hand. On Docker
+  Desktop the VM's own memory is the ceiling.
 - A deploy never strands a run (ADR 0034). The DBOS application version never changes (a change
   to a run workflow's steps goes through `DBOS.patch`), and at launch the api adopts every run
   workflow left pending under another version, so it reads the gate answers and aborts sent
