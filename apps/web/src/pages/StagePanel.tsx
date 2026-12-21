@@ -5,7 +5,7 @@ import { api } from "../api/client";
 import { type Agent, type ArtifactFile, type LogEntry, outcomeOf, type Verdict } from "../api/events";
 import { type Connector, type Connectors, labelOf } from "../api/connectors";
 import { choosable, RECORD, underReview } from "../api/answer";
-import { type Call, clock, decisionLine, money, plainError, type Run } from "../api/runs";
+import { type Call, clock, decisionLine, money, plainError, type Run, took } from "../api/runs";
 import { Icon } from "../Icon";
 import { Media } from "../Media";
 import type { components } from "../api/schema";
@@ -37,6 +37,23 @@ export const holding = (s: Stage, now = Date.now()) =>
   !!s.runs_at && Date.parse(s.runs_at) > now;
 
 /** A time as the run page says when a held stage runs: weekday, hour and minute, in the viewer's zone. */
+/** Where a Reused stage's result came from (ADR 0038): the run and step that made it, how long
+ * ago, and what making it cost, shown only: it never counts against or toward the Budget. */
+function ReusedFrom({ stage, worldId }: { stage: Stage; worldId: string }) {
+  const from = stage.reused_from!;
+  const age = took(Math.max(0, (Date.now() - Date.parse(String(from.made_at))) / 1000));
+  const saved = Number(from.saved_usd) || 0;
+  return (
+    <p className="notice" role="status" data-testid="stage-reused">
+      Reused from{" "}
+      <Link to="/worlds/$worldId/runs/$runId" params={{ worldId, runId: String(from.run_id) }}>
+        step {Number(from.stage_index) + 1}, {String(from.stage_name)}
+      </Link>
+      , made {age} ago.{saved > 0 ? ` Saved ~${money(saved)}.` : ""} Nothing ran and nothing was spent.
+    </p>
+  );
+}
+
 const shortTime = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 
@@ -45,6 +62,7 @@ export function stepMeta(s: Stage, queued = false): string {
   const took = stageSeconds(s);
   switch (s.status) {
     case "done":
+      if (s.reused_from) return "Reused";
       return took === null ? "done" : clock(took);
     case "running":
       if (holding(s)) return `waits until ${shortTime(s.runs_at!)}`;
@@ -964,6 +982,7 @@ export function StagePanel(p: PanelProps) {
             Sent back with: {note}
           </p>
         ))}
+      {stage.reused_from && <ReusedFrom stage={stage} worldId={run.world_id} />}
       {stage.network && (
         <p className="notice" role="status" data-testid="stage-network">
           {stage.network}

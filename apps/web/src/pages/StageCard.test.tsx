@@ -122,3 +122,25 @@ test("a stage held for its not_before time says when it runs, in its card, its r
   await expect.element(screen.getByTestId("stage-meta")).toMatchTextContent(/waits until/);
   await expect.element(screen.getByTestId("hero-sub")).toHaveTextContent(`post, step 2 of 2. Waits until ${when}. Nothing needs you yet.`);
 });
+
+test("a Reused stage says so, links the run that made it with its age and saving, and offers only Make again", async () => {
+  const made = new Date(Date.now() - 2 * 3600_000).toISOString();
+  const from = { run_id: "run_0", stage_id: "stage_a", stage_name: "write", stage_index: 0, key: "k", made_at: made, saved_usd: 1.25 };
+  const reused = run("done", [stage(0, "write", "swarm", "done", { reused_from: from })]);
+  const asked: unknown[] = [];
+  fakeFetch({
+    "GET /api/runs/run_1": () => Response.json(reused),
+    "GET /api/runs/run_1/artifacts": () => Response.json([]),
+    "POST /api/runs/run_1/changes/propose": async (req) => {
+      asked.push(await req.json());
+      return Response.json({ change: {}, stage_name: "write", before: { write: "done" }, after: { write: "pending" }, violations: [], revision: 3, in_place: false, fork_from: "write" });
+    },
+  });
+  const { screen } = await mountAt("/worlds/world_1/runs/run_1?stage=stage_0");
+  await expect.element(screen.getByTestId("stage-reused")).toMatchTextContent(/^Reused from step 1, write, made 2 h 0 min ago\. Saved ~\$1\.25\. Nothing ran and nothing was spent\.$/);
+  await expect.element(screen.getByTestId("stage-reused").getByRole("link")).toHaveAttribute("href", "/worlds/world_1/runs/run_0");
+  await expect.element(screen.getByTestId("stage-meta")).toMatchTextContent(/Reused/);
+  await expect.element(screen.getByRole("button", { name: "Make again" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Ask for a change" }).query()).toBeNull();
+  await vi.waitFor(() => expect(asked).toMatchObject([{ kind: "rerun" }]));
+});

@@ -1,5 +1,6 @@
 """Workflow YAML to a WorkflowModel. Every schema problem is a named Violation; nothing raises."""
 
+from dataclasses import replace
 from typing import Any
 
 import yaml
@@ -23,7 +24,7 @@ from kriflow_workflows.schedule import CRON_RULE, cron_problem
 
 TOP_FIELDS = {
     "name", "schedule", "skip_when_live", "budget_usd", "budget_warn_usd", "agents", "given",
-    "stages",
+    "stages", "reuse",
 }  # fmt: skip
 STAGE_FIELDS: dict[str, set[str]] = {
     "swarm": {
@@ -129,6 +130,7 @@ def parse_workflow(text: str) -> tuple[WorkflowModel | None, list[Violation]]:
     given = top.names("given")
     for bad in [g for g in given if not _plain(g)]:
         top.fail(f"given names files, not paths: '{bad}'")
+    reuse = _flag(doc, "reuse", top)
     top.unknown(TOP_FIELDS)
     raw_stages = doc.get("stages")
     if not isinstance(raw_stages, list) or not raw_stages:
@@ -139,6 +141,8 @@ def parse_workflow(text: str) -> tuple[WorkflowModel | None, list[Violation]]:
     seen: set[str] = set()
     for index, raw in enumerate(raw_stages, start=1):
         stage_name, stage = _parse_stage(index, raw, out, agents)
+        if stage is not None and stage.reuse is None and reuse is not None:
+            stage = replace(stage, reuse=reuse)  # a stage's own `reuse` wins
         if stage_name in seen:
             out.append(Violation("schema", f"stage name '{stage_name}' is used twice", stage_name))
         if stage_name is not None:
@@ -156,6 +160,7 @@ def parse_workflow(text: str) -> tuple[WorkflowModel | None, list[Violation]]:
         given,
         warn,
         skip is True,
+        reuse,
     )
     return model, out
 
@@ -182,11 +187,12 @@ def _parse_stage(
         return None, None
     stage_name = stage_name.strip()
     f = _Fields(raw, out, stage_name)
-    f.unknown(STAGE_FIELDS[kind] | {kind})
+    f.unknown(STAGE_FIELDS[kind] | {kind, "reuse"})
     before = len(out)
     not_before = f.text("not_before") if kind != "gate" else None
     if not_before is not None and (problem := local_time_problem(not_before)) is not None:
         f.fail(problem)
+    own_reuse = _flag(raw, "reuse", f)
     stage: Stage | None = None
     if kind == "swarm":
         goal, done_when = f.text("goal", required=True), f.text("done_when", required=True)
@@ -290,7 +296,18 @@ def _parse_stage(
                 from_list,
                 runs_by,
             )
+    if stage is not None and own_reuse is not None:
+        stage = replace(stage, reuse=own_reuse)
     return stage_name, (stage if len(out) == before else None)
+
+
+def _flag(data: dict[str, Any], key: str, f: "_Fields") -> bool | None:
+    """An optional true or false, None when left out (with a violation when not a flag)."""
+    value = data.get(key)
+    if value is not None and not isinstance(value, bool):
+        f.fail(f"{key} must be true or false")
+        return None
+    return value
 
 
 def _plain(name: str) -> bool:

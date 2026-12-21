@@ -136,7 +136,8 @@ class SqliteStorage:
             renamed[s["id"]] = new_id("stage")
             conn.execute(
                 "INSERT INTO run_stages (id, run_id, idx, name, type, config, status,"
-                " started_at, ended_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " started_at, ended_at, error, reused_from)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     renamed[s["id"]],
                     run.id,
@@ -148,6 +149,7 @@ class SqliteStorage:
                     s["started_at"] if copied else None,
                     s["ended_at"] if copied else None,
                     s["error"] if copied else None,
+                    s["reused_from"] if copied else None,
                 ),
             )
         for i, stage in enumerate(stages or []):
@@ -259,7 +261,9 @@ class SqliteStorage:
                     "   WHEN :s = 'waiting' AND type = 'connector' THEN :error"
                     "   WHEN :s IN ('pending', 'running') THEN NULL ELSE error END,"
                     " child_run_id = CASE WHEN :s IN ('pending', 'running') THEN NULL"
-                    "   ELSE child_run_id END"
+                    "   ELSE child_run_id END,"
+                    " reused_from = CASE WHEN :s IN ('pending', 'running') THEN NULL"
+                    "   ELSE reused_from END"
                     " WHERE run_id = :run AND idx = :i AND status != :s",
                     {"s": status, "now": now, "error": error, "run": run_id, "i": i},
                 )
@@ -720,6 +724,13 @@ class SqliteStorage:
                 "DELETE FROM stage_results WHERE world_id = ? AND key = ?", (world_id, key)
             )
 
+    def set_reused(self, run_id: str, index: int, reused_from: dict[str, Any]) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE run_stages SET reused_from = ? WHERE run_id = ? AND idx = ?",
+                (json.dumps(reused_from), run_id, index),
+            )
+
     def use_result(self, world_id: str, key: str, at: str) -> None:
         with self._conn() as conn:
             conn.execute(
@@ -838,6 +849,7 @@ class SqliteStorage:
                     if s["type"] == "workflow"
                     else [],
                     runs_at=_runs_at(json.loads(s["config"]), s["status"], s["started_at"]),
+                    reused_from=json.loads(s["reused_from"]) if s["reused_from"] else None,
                 )
                 for s in stages
             ],

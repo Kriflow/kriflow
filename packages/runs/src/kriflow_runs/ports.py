@@ -1,7 +1,7 @@
 """Ports of the Runs context (ADR 0012): Storage (SQLite now, Postgres is the seam) and
 Notifier (Slack in the Notifications context, a log line standalone, a recording fake in tests)."""
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from kriflow_kernel import Event
 from kriflow_runs.machine import RunState
@@ -198,6 +198,11 @@ class Storage(Protocol):
     def result(self, world_id: str, key: str) -> StageResult | None: ...
 
     def drop_result(self, world_id: str, key: str) -> None: ...
+
+    def set_reused(self, run_id: str, index: int, reused_from: dict[str, Any]) -> None:
+        """Mark the stage at `index` Reused from another run's result (ADR 0038); its next
+        visit (pending or running again) clears it."""
+        ...
 
     def use_result(self, world_id: str, key: str, at: str) -> None:
         """Record that a run used the result `at` (for the Result Store's sweep)."""
