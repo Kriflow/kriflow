@@ -24,7 +24,7 @@ from kriflow_workflows.schedule import CRON_RULE, cron_problem
 
 TOP_FIELDS = {
     "name", "schedule", "skip_when_live", "budget_usd", "budget_warn_usd", "agents", "given",
-    "stages", "reuse",
+    "stages", "reuse", "check",
 }  # fmt: skip
 STAGE_FIELDS: dict[str, set[str]] = {
     "swarm": {
@@ -131,6 +131,9 @@ def parse_workflow(text: str) -> tuple[WorkflowModel | None, list[Violation]]:
     for bad in [g for g in given if not _plain(g)]:
         top.fail(f"given names files, not paths: '{bad}'")
     reuse = _flag(doc, "reuse", top)
+    check = _flag(doc, "check", top) is True
+    if check and reuse is None:
+        reuse = True  # a check run spends nothing, so it reads the Result Store
     top.unknown(TOP_FIELDS)
     raw_stages = doc.get("stages")
     if not isinstance(raw_stages, list) or not raw_stages:
@@ -143,6 +146,8 @@ def parse_workflow(text: str) -> tuple[WorkflowModel | None, list[Violation]]:
         stage_name, stage = _parse_stage(index, raw, out, agents)
         if stage is not None and stage.reuse is None and reuse is not None:
             stage = replace(stage, reuse=reuse)  # a stage's own `reuse` wins
+        if stage is not None and check:
+            stage = replace(stage, check=True)
         if stage_name in seen:
             out.append(Violation("schema", f"stage name '{stage_name}' is used twice", stage_name))
         if stage_name is not None:
@@ -161,6 +166,7 @@ def parse_workflow(text: str) -> tuple[WorkflowModel | None, list[Violation]]:
         warn,
         skip is True,
         reuse,
+        check,
     )
     return model, out
 

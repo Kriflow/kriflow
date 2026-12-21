@@ -262,6 +262,9 @@ class RunControl:
         self.offered: Offered = lambda _run, _index: []
         """Set by the composition root; a pick gate parks the cards it offered and nobody
         picked, and refuses a card it did not offer."""
+        self.paid: Callable[[Run, StageDef], bool] = lambda _run, _stage: False
+        """Set by the composition root: whether a stage calls a tool its package marks `paid`.
+        A check run's such stage that misses the Result Store fails instead of paying."""
         self.stage_spend: StageSpend = lambda _run_id: {}
         """Set by the composition root; a Rerun's proposal estimates its cost with it."""
         self.lists: WorldLists | None = None

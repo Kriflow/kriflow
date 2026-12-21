@@ -487,6 +487,9 @@ class Connectors:
         self._tokens = threading.Lock()
         """One refresh at a time, so a rotated refresh token is never spent twice."""
         self.defaults: dict[str, str] = {}
+        self.released: set[str] = set()
+        """The default packages `install_defaults` installed a version of this launch: a
+        Default List release, which starts the Check Workflows that call them (ADR 0038)."""
         """Default package name to the version a world is given (`install_defaults`)."""
         self._preflights: dict[tuple[str, ...], tuple[float, list[HealthCheck]]] = {}
         """Preflight answers kept for PREFLIGHT_KEEP seconds, by package version, world and
@@ -675,6 +678,7 @@ class Connectors:
             m = self.packages.manifest(name, version)
         except InstallError:
             install()
+            self.released.add(name)
             m = self.packages.manifest(name, version)  # the tag may hold another version
         if first:
             self._carry(m)

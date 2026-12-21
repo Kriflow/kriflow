@@ -39,6 +39,8 @@ class SwarmStage:
     """Whether the stage may be Reused from its world's Result Store (ADR 0038): its own
     `reuse`, else the workflow's, copied in at parse time. None when neither says, so a stage
     config of a workflow that does not opt in is as before."""
+    check: bool | None = None
+    """True in a check workflow (ADR 0038), copied in at parse time; None elsewhere."""
     type: Literal["swarm"] = "swarm"
 
 
@@ -61,6 +63,8 @@ class GateStage:
     """Whether the stage may be Reused from its world's Result Store (ADR 0038): its own
     `reuse`, else the workflow's, copied in at parse time. None when neither says, so a stage
     config of a workflow that does not opt in is as before."""
+    check: bool | None = None
+    """True in a check workflow (ADR 0038), copied in at parse time; None elsewhere."""
     type: Literal["gate"] = "gate"
 
 
@@ -86,6 +90,8 @@ class ConnectorStage:
     """Whether the stage may be Reused from its world's Result Store (ADR 0038): its own
     `reuse`, else the workflow's, copied in at parse time. None when neither says, so a stage
     config of a workflow that does not opt in is as before."""
+    check: bool | None = None
+    """True in a check workflow (ADR 0038), copied in at parse time; None elsewhere."""
     type: Literal["connector"] = "connector"
 
 
@@ -122,6 +128,8 @@ class WorkflowStage:
     """Whether the stage may be Reused from its world's Result Store (ADR 0038): its own
     `reuse`, else the workflow's, copied in at parse time. None when neither says, so a stage
     config of a workflow that does not opt in is as before."""
+    check: bool | None = None
+    """True in a check workflow (ADR 0038), copied in at parse time; None elsewhere."""
     type: Literal["workflow"] = "workflow"
 
 
@@ -154,6 +162,10 @@ class WorkflowModel:
     reuse: bool | None = None
     """`reuse: true` opts the workflow in to Reuse (ADR 0038): each stage that does not say
     otherwise is copied `reuse` at parse time. Off when left out."""
+    check: bool = False
+    """`check: true` makes it a Check Workflow (ADR 0038): fixture inputs run end to end after
+    each deploy and package release, spending nothing (a `paid` tool's result must be Reused)
+    and with no agent stage; on by itself it turns `reuse` on. Each stage is copied `check`."""
 
 
 @dataclass(frozen=True)

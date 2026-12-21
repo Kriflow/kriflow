@@ -48,6 +48,7 @@ from kriflow_api import (
     assistant,
     auth,
     backfill,
+    check_workflows,
     connectors,
     drain,
     evals,
@@ -1443,6 +1444,19 @@ def create_app(
         return called is not None and connector_cache.paid(called.manifest, tool)
 
     runner.results.paid = paid_result
+
+    def paid_stage(run: Run, stage: StageDef) -> bool:
+        """Whether a connector stage calls a tool its package marks `paid`, at the version its
+        run recorded (a check run's such stage must be Reused)."""
+        if stage.type != "connector":
+            return False
+        called = registry.find(run.world_id, str(stage.config.get("calls", "")), pins(run))
+        if called is None or called.version is None:  # only a package declares `paid`
+            return False
+        tool = str((stage.config.get("params") or {}).get("tool") or called.name)
+        return connector_cache.paid(called.manifest, tool)
+
+    runner.paid = paid_stage
     runner.results.packs = lambda world_id: dict(learning_svc.pins.get(world_id))
     runner.offered = lambda run, index: [
         c.path for c in remote.offered(agents.run_artifacts(memory, run, index))
@@ -1546,6 +1560,12 @@ def create_app(
                 registry.packages.prepare,
             )
         )
+        if registry.released:  # a Default List release: the checks that call it (ADR 0038)
+            released = set(registry.released)
+            registry.released.clear()
+            await to_thread.run_sync(
+                lambda: check_workflows.start_checks(runner, world_svc, workflow_svc, released)
+            )
         upkeeper = asyncio.create_task(upkeep_loop())
         pusher = asyncio.create_task(push_notices())
         stop = threading.Event()
@@ -1651,6 +1671,7 @@ def create_app(
     app.include_router(upkeep.notices_router(drain.with_updating(runner, notices)))
     app.include_router(drain.router(runner, drain_seconds()))
     app.include_router(backfill.router(runner, world_svc))
+    app.include_router(check_workflows.router(runner, world_svc, workflow_svc))
     app.include_router(review_feeds.router(feeds, family))
     app.include_router(
         library.router(

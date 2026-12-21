@@ -1551,6 +1551,11 @@ def _save(run_id: str, state: RunState, error: str | None, gate_opened: bool) ->
         return
     runner.storage.record(event)
     runner.notify(event)
+    if run.status == "done" and any(s.config.get("check") is True for s in run.stages):
+        try:  # a check run that passed leaves nothing to look at; a failed one stays
+            runner.archive(run.id)
+        except Exception:
+            log.exception("could not archive the check run %s", run.id)
 
 
 @DBOS.step(name="swarmify.execute")
@@ -1586,6 +1591,12 @@ def _execute(run_id: str, index: int) -> bool | str:
         )
     if shown is None and stage.config.get("reuse") is True and _reused(runner, run, index):
         return False
+    if stage.config.get("check") is True and runner.paid(run, stage):
+        raise PermissionError(
+            f"'{stage.name}' calls a paid tool and the Result Store has no result for it, so"
+            " this check run stops instead of paying: seed it by running these stages once in"
+            " a workflow without `check` (ADR 0038)"
+        )
     try:
         raised = call(run, stage_id, stage)
     except OverBudget:

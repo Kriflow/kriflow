@@ -1969,6 +1969,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start
+         * @description Start the Check Workflows, as a deploy does once the new api answers.
+         */
+        post: operations["start_api_checks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/worlds/{world_id}/runs/{run_id}/review-feed": {
         parameters: {
             query?: never;
@@ -3458,6 +3478,8 @@ export interface components {
             unattended: boolean;
             /** Reuse */
             reuse?: boolean | null;
+            /** Check */
+            check?: boolean | null;
             /**
              * Type
              * @default connector
@@ -3899,6 +3921,8 @@ export interface components {
             };
             /** Reuse */
             reuse?: boolean | null;
+            /** Check */
+            check?: boolean | null;
             /**
              * Type
              * @default gate
@@ -5652,6 +5676,11 @@ export interface components {
             /** Error */
             error: string;
         };
+        /** StartChecks */
+        StartChecks: {
+            /** Packages */
+            packages?: string[] | null;
+        };
         /** StartRun */
         StartRun: {
             /** Version */
@@ -5667,6 +5696,11 @@ export interface components {
              * @default false
              */
             baseline: boolean;
+        };
+        /** Started */
+        Started: {
+            /** Runs */
+            runs: string[];
         };
         /** Starter */
         Starter: {
@@ -5800,6 +5834,8 @@ export interface components {
             login?: string | null;
             /** Reuse */
             reuse?: boolean | null;
+            /** Check */
+            check?: boolean | null;
             /**
              * Type
              * @default swarm
@@ -6111,6 +6147,11 @@ export interface components {
             skip_when_live: boolean;
             /** Reuse */
             reuse?: boolean | null;
+            /**
+             * Check
+             * @default false
+             */
+            check: boolean;
         };
         /** WorkflowRef */
         WorkflowRef: {
@@ -6166,6 +6207,8 @@ export interface components {
             } | null;
             /** Reuse */
             reuse?: boolean | null;
+            /** Check */
+            check?: boolean | null;
             /**
              * Type
              * @default workflow
@@ -10299,6 +10342,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Backfilled"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_api_checks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["StartChecks"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Started"];
                 };
             };
             /** @description Validation Error */

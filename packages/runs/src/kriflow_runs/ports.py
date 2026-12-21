@@ -205,7 +205,8 @@ class Storage(Protocol):
 
     def linked_keys(self, world_id: str) -> set[str]:
         """The keys of the world's results an unarchived run links: it made the result, or a
-        stage of it was Reused from it."""
+        stage of it was Reused from it; and those the last passed run of each Check Workflow
+        Reused, archived as it is (its fixtures are pinned from GC)."""
         ...
 
     def set_reused(self, run_id: str, index: int, reused_from: dict[str, Any]) -> None:
