@@ -19,6 +19,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from kriflow_connectors import cache
 from kriflow_connectors.oauth import client_fields
 
 Values = dict[str, Any]
@@ -208,3 +209,20 @@ class SetupStore(PrivateJson):
             for p in data.values():
                 p.get("worlds", {}).pop(world_id, None)
             self._write(data)
+
+
+def cache_facts(
+    manifest: dict[str, Any], version: str, tool: str, resolved: Values
+) -> dict[str, Any]:
+    """What a Result Key reads of a package (ADR 0038), as `cache` reads its Manifest: its
+    name, its `[cache] epoch` in place of its version when it declares one, and the values of
+    the non-secret Settings its `[cache] settings` lists; plus `cache`, the called tool's Cache
+    Policy. Below contract 5 none of it is declared. A Credential never joins."""
+    declared = {f["key"]: f for f in fields(manifest)}
+    listed = [k for k in cache.settings(manifest) if k in declared]
+    return {
+        "name": manifest["name"],
+        "version": cache.key_identity({**manifest, "version": version}),
+        "settings": {k: resolved.get(k) for k in listed if not secret(declared[k])},
+        "cache": cache.policy(manifest, tool),
+    }

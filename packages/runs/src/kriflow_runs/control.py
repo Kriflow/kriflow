@@ -65,6 +65,7 @@ from kriflow_runs.model import (
     fans,
 )
 from kriflow_runs.ports import Notifier, Storage
+from kriflow_runs.results import REWRITE_BYTES, Results, rewrite, run_folder, stage_folder
 
 log = logging.getLogger(__name__)
 CONTROL_TOPIC = "control"
@@ -168,21 +169,6 @@ def slot_queue(world_id: str) -> str:
     return f"slots:{world_id}"
 
 
-def run_folder(data_dir: Path, run: Run) -> Path:
-    return data_dir / "worlds" / run.world_id / "runs" / run.id
-
-
-def stage_folder(data_dir: Path, run: Run, index: int) -> Path:
-    """`<data>/worlds/<world>/runs/<run>/<stage id>`, the folder Memory keeps the stage's notes
-    and artifacts in, so the run's record sits together (ADR 0001)."""
-    return run_folder(data_dir, run) / run.stages[index].id
-
-
-# ponytail: files over this size are left as copied (renders, audio); text that names a run
-# folder is far smaller. Raise it if a large text file ever needs its paths moved.
-REWRITE_BYTES = 4 * 1024 * 1024
-
-
 def copy_run_files(
     data_dir: Path, source: Run, run: Run, index: int, older: tuple[Run, ...] = ()
 ) -> None:
@@ -215,9 +201,7 @@ def copy_run_files(
         if not file.is_file() or file.is_symlink() or file.stat().st_size > REWRITE_BYTES:
             continue
         data = file.read_bytes()
-        moved = data
-        for old, new in ids.items():
-            moved = moved.replace(old, new)
+        moved = rewrite(data, list(ids.items()))
         if moved != data:
             file.write_bytes(moved)
 
@@ -280,6 +264,9 @@ class RunControl:
         self.lists: WorldLists | None = None
         """Set by the composition root; a person's gate answer moves the Entries the run holds
         with it, and a fan-out stage with `from_list` reads and claims its Items there."""
+        self.results = Results(storage, data_dir)
+        """The worlds' Result Stores and Standing Answers (ADR 0038); the composition root sets
+        its `facts`."""
 
     def start(
         self,
@@ -769,6 +756,7 @@ class RunControl:
         transition(kinds_of(run), state_of(run), event)  # raises Illegal before anything is written
         edits = edits or {}
         shown = None if send_back_to else self.preview_after(run, index)
+        showed = shown  # what the gate showed, before any edit: its Content Hash covers it
         if edits and shown is None:
             raise ValueError("only a gate before a publish stage takes edits")
         if shown and edits:
@@ -825,7 +813,26 @@ class RunControl:
             self.storage.remove_decision(decision.id)
             Path(decision.path).unlink(missing_ok=True)
             raise
+        if person and stage.type == "gate":
+            self._stand(run, index, decision, showed, send_back_to)
         return self._any(run_id)  # the run may have ended already
+
+    def _stand(
+        self,
+        run: Run,
+        index: int,
+        decision: Decision,
+        showed: PublishPreview | None,
+        sent_back: str | None,
+    ) -> None:
+        """Keep a person's answer as a Standing Answer (ADR 0038), never failing the answer:
+        recording is a record, and the run already has its decision."""
+        try:
+            if sent_back:  # a send-back skipped the preview; the gate showed it all the same
+                showed = self.preview_after(run, index)
+            self.results.record_answer(run, index, decision, showed.values() if showed else None)
+        except Exception:
+            log.exception("could not keep the answer at %s of %s", decision.stage_name, run.id)
 
     def propose(self, run_id: str, change: RunChange) -> ChangeProposal:
         """What `change` would do to the run, writing nothing: the stage's config before and

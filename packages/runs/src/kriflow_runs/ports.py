@@ -5,7 +5,17 @@ from typing import Protocol
 
 from kriflow_kernel import Event
 from kriflow_runs.machine import RunState
-from kriflow_runs.model import AppliedChange, Decision, Gate, Item, ItemView, Run, StageDef
+from kriflow_runs.model import (
+    AppliedChange,
+    Decision,
+    Gate,
+    Item,
+    ItemView,
+    Run,
+    StageDef,
+    StageResult,
+    StandingAnswer,
+)
 
 
 class Storage(Protocol):
@@ -180,6 +190,30 @@ class Storage(Protocol):
         ...
 
     def delete_world(self, world_id: str) -> None: ...
+
+    def add_result(self, result: StageResult) -> None:
+        """Store a Stage Result under its world and key; a newer one of the same key wins."""
+        ...
+
+    def result(self, world_id: str, key: str) -> StageResult | None: ...
+
+    def drop_result(self, world_id: str, key: str) -> None: ...
+
+    def use_result(self, world_id: str, key: str, at: str) -> None:
+        """Record that a run used the result `at` (for the Result Store's sweep)."""
+        ...
+
+    def add_standing_answer(self, answer: StandingAnswer) -> None: ...
+
+    def standing_answer(self, world_id: str, gate_key: str) -> StandingAnswer | None:
+        """The world's latest Standing Answer of `gate_key`, None when it has none."""
+        ...
+
+    def blob_hash(self, path: str, size: int, mtime_ns: int) -> str | None:
+        """A large file's remembered sha256, while its size and mtime are unchanged."""
+        ...
+
+    def set_blob_hash(self, path: str, size: int, mtime_ns: int, sha256: str) -> None: ...
 
 
 class Notifier(Protocol):

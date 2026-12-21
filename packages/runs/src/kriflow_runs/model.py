@@ -427,3 +427,42 @@ class Gate:
     """For a gate of a fan-out stage's child run: the title of the Item the child works on."""
     picks: int = 1
     """For a pick gate: how many cards it takes in one answer, its workflow's `picks`."""
+
+
+@dataclass(frozen=True)
+class StageResult:
+    """What one finished stage made, stored once in its world's Result Store under its Result
+    Key (ADR 0038). `files` maps each file's path in the stage folder to its `blob` (sha256),
+    `size` and `raw` (stored byte for byte; else normalized text, its run's ids placeholders).
+    `result_hash` is the hash of the path to blob map: the result's identity."""
+
+    world_id: str
+    key: str
+    stage_type: str
+    package: str | None
+    version: str | None
+    files: dict[str, dict[str, Any]]
+    result_hash: str
+    run_id: str
+    stage_id: str
+    spend_usd: float
+    created_at: str
+    last_used_at: str
+    key_input: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class StandingAnswer:
+    """A person's answer to a gate, bound to the gate's key and the Content Hash of what it
+    showed rather than to a run (ADR 0038). `answer` holds the Decision's fields minus who,
+    when and ids, its run and stage ids as placeholders."""
+
+    id: str
+    world_id: str
+    gate_key: str
+    content_hash: str
+    answer: dict[str, Any]
+    by: str | None
+    at: str
+    run_id: str
+    stage_id: str
