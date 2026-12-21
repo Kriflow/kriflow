@@ -11,6 +11,8 @@ Two exceptions. A private post (every `private_when` param set on the stage) nee
 workflow's owner may mark a publish stage `unattended: true` to run it with no person at all: it
 posts whatever the stages before it made (ADR 0007, amended 2026-12-20). The flag is per stage, so
 a second publish stage after it needs its own, and it is never a default.
+The same flag on a stage that renders an earlier build (`params.from`) waives the gate the
+workflow check otherwise wants between the build and that render.
 
 ```yaml
   - gate: post it

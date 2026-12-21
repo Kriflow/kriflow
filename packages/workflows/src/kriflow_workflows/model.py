@@ -71,8 +71,9 @@ class ConnectorStage:
     """A local time with its timezone (`17:00 America/Toronto`): the stage waits for the next
     such time at or after its turn comes."""
     unattended: bool = False
-    """The owner's opt-out of ADR 0007 for this stage: a publish stage posts with no gate before
-    it, so a workflow can run with no person at all. Written in the workflow, never defaulted."""
+    """The owner's opt-out of the gate this stage would need before it, so a workflow can run with
+    no person at all: a publish stage posts (ADR 0007), and a stage rendering an earlier build
+    (`params.from`) renders it, with no gate between. Written in the workflow, never defaulted."""
     type: Literal["connector"] = "connector"
 
 

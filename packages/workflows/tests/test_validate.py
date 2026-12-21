@@ -352,6 +352,10 @@ def test_a_build_from_an_earlier_build_needs_that_build_and_a_gate_between() -> 
     final = ConnectorStage("final", "blender_build", output="video.mp4", params={"from": "preview"})
     assert found(preview, GATE, final) == []
     assert found(preview, final) == [("from_without_gate", "final")]
+    alone = ConnectorStage(
+        "final", "blender_build", output="video.mp4", params={"from": "preview"}, unattended=True
+    )
+    assert found(preview, alone) == []  # the owner's `unattended` waives the gate
     assert found(final, GATE, preview) == [("from_unknown", "final")]  # not an earlier stage
     other = ConnectorStage("preview", "remotion_render", output="preview.mp4")
     assert found(other, GATE, final) == [("from_unknown", "final")]  # not the same package
