@@ -122,6 +122,9 @@ def test_stage_def_keeps_every_stage_field() -> None:
         "gate",
         {"ask": "Pick one.", "kind": "pick", "max_send_backs": None, "picks": None, "entry": {}},
     )
+    # a stage of a workflow that opts in to reuse carries it; any other stage's config is as before
+    opted = stage_def(GateStage("pick", "Pick one.", "pick", reuse=True))
+    assert opted.config["reuse"] is True
 
 
 ONE_GATE = "name: Quick check\nstages:\n  - gate: ok\n    ask: Fine?\n    kind: confirm\n"
@@ -151,6 +154,7 @@ def test_a_done_run_is_saved_as_a_workflow_from_the_stages_it_ran(running: TestC
             "max_send_backs": None,
             "picks": None,
             "entry": {},
+            "reuse": None,
         }
     ]
     assert (

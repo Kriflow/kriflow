@@ -1559,6 +1559,8 @@ def _execute(run_id: str, index: int) -> bool | str:
             f"'{stage.name}' calls a publish connector, so it runs only right after an answered"
             " gate, or after publish stages that do (ADR 0007)"
         )
+    if shown is None and stage.config.get("reuse") is True and _reused(runner, run, index):
+        return False
     try:
         raised = call(run, stage_id, stage)
     except OverBudget:
@@ -1568,6 +1570,25 @@ def _execute(run_id: str, index: int) -> bool | str:
     if not raised:
         _record(runner, run_id, index)
     return raised if isinstance(raised, str) else bool(raised)
+
+
+def _reused(runner: Runner, run: Run, index: int) -> bool:
+    """Whether the stage at `index` of a `reuse: true` stage was laid in from its world's Result
+    Store (ADR 0038), inside the step that would run it, so a replay sees the same answer.
+    Never a publish (the caller's), a retro or a `never` tool. A failed lookup is a miss."""
+    try:
+        marker = runner.results.reuse(run, index)
+    except Exception:
+        log.exception("could not look up the result of stage %s of %s", index, run.id)
+        return False
+    if marker is None:
+        return False
+    stage = run.stages[index].name
+    payload = {"run_id": run.id, "stage_index": index, "stage": stage, "reused_from": marker}
+    runner.storage.record(
+        Event.new("stage.reused", world_id=run.world_id, run_id=run.id, payload=payload)
+    )
+    return True
 
 
 def _record(runner: Runner, run_id: str, index: int) -> None:

@@ -233,6 +233,8 @@ class Archived(Invalid):
 
 def stage_def(stage: Stage) -> StageDef:
     fields = asdict(stage)
+    if fields.get("reuse") is None:  # a workflow that does not opt in keeps its configs as were
+        fields.pop("reuse", None)
     return StageDef(fields.pop("name"), fields.pop("type"), fields)
 
 

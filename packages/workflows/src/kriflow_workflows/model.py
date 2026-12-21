@@ -35,6 +35,10 @@ class SwarmStage:
     such time at or after its turn comes."""
     login: str | None = None
     """The World Login its tools that accept one sign in as; only they ever receive it."""
+    reuse: bool | None = None
+    """Whether the stage may be Reused from its world's Result Store (ADR 0038): its own
+    `reuse`, else the workflow's, copied in at parse time. None when neither says, so a stage
+    config of a workflow that does not opt in is as before."""
     type: Literal["swarm"] = "swarm"
 
 
@@ -53,6 +57,10 @@ class GateStage:
     entry: dict[str, str] = field(default_factory=dict)
     """The status the run's Entry moves to per answer (approve, send_back, reject: the run
     aborted at the gate), when a person gives it (issue 541)."""
+    reuse: bool | None = None
+    """Whether the stage may be Reused from its world's Result Store (ADR 0038): its own
+    `reuse`, else the workflow's, copied in at parse time. None when neither says, so a stage
+    config of a workflow that does not opt in is as before."""
     type: Literal["gate"] = "gate"
 
 
@@ -74,6 +82,10 @@ class ConnectorStage:
     """The owner's opt-out of the gate this stage would need before it, so a workflow can run with
     no person at all: a publish stage posts (ADR 0007), and a stage rendering an earlier build
     (`params.from`) renders it, with no gate between. Written in the workflow, never defaulted."""
+    reuse: bool | None = None
+    """Whether the stage may be Reused from its world's Result Store (ADR 0038): its own
+    `reuse`, else the workflow's, copied in at parse time. None when neither says, so a stage
+    config of a workflow that does not opt in is as before."""
     type: Literal["connector"] = "connector"
 
 
@@ -106,6 +118,10 @@ class WorkflowStage:
     such time at or after its turn comes."""
     from_list: dict[str, Any] | None = None
     runs_by: dict[str, Any] | None = None
+    reuse: bool | None = None
+    """Whether the stage may be Reused from its world's Result Store (ADR 0038): its own
+    `reuse`, else the workflow's, copied in at parse time. None when neither says, so a stage
+    config of a workflow that does not opt in is as before."""
     type: Literal["workflow"] = "workflow"
 
 
@@ -135,6 +151,9 @@ class WorkflowModel:
     skip_when_live: bool = False
     """A schedule tick is skipped, and logged, while a run of the workflow works; one waiting
     for a person at a gate does not hold the next tick back (ADR 0037)."""
+    reuse: bool | None = None
+    """`reuse: true` opts the workflow in to Reuse (ADR 0038): each stage that does not say
+    otherwise is copied `reuse` at parse time. Off when left out."""
 
 
 @dataclass(frozen=True)

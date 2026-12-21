@@ -3324,6 +3324,8 @@ export interface components {
              * @default false
              */
             unattended: boolean;
+            /** Reuse */
+            reuse?: boolean | null;
             /**
              * Type
              * @default connector
@@ -3759,6 +3761,8 @@ export interface components {
             entry?: {
                 [key: string]: string;
             };
+            /** Reuse */
+            reuse?: boolean | null;
             /**
              * Type
              * @default gate
@@ -5080,6 +5084,10 @@ export interface components {
             waiting?: string | null;
             /** Runs At */
             runs_at?: string | null;
+            /** Reused From */
+            reused_from?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** SaveAsWorkflow */
         SaveAsWorkflow: {
@@ -5607,6 +5615,8 @@ export interface components {
             not_before?: string | null;
             /** Login */
             login?: string | null;
+            /** Reuse */
+            reuse?: boolean | null;
             /**
              * Type
              * @default swarm
@@ -5916,6 +5926,8 @@ export interface components {
              * @default false
              */
             skip_when_live: boolean;
+            /** Reuse */
+            reuse?: boolean | null;
         };
         /** WorkflowRef */
         WorkflowRef: {
@@ -5969,6 +5981,8 @@ export interface components {
             runs_by?: {
                 [key: string]: unknown;
             } | null;
+            /** Reuse */
+            reuse?: boolean | null;
             /**
              * Type
              * @default workflow

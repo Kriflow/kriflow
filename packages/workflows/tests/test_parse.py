@@ -211,3 +211,35 @@ def test_a_pick_gate_may_take_up_to_ten_picks() -> None:
     fields = {k: v for k, v in asdict(gate).items() if k not in ("type", "name")}
     again, violations = parse_workflow(dump_workflow("N", [("gate", "choose", fields)]))
     assert violations == [] and again is not None and again.stages == [gate]
+
+
+REUSING = """
+name: Reusing
+reuse: true
+stages:
+  - swarm: write
+    goal: Write it.
+    done_when: Written.
+  - gate: still_good
+    ask: Still a good day to post?
+    reuse: false
+  - connector: render
+    calls: remotion_render
+"""
+
+
+def test_workflow_reuse_is_copied_into_each_stage_and_a_stages_own_wins() -> None:
+    model, violations = parse_workflow(REUSING)
+    assert violations == [] and model is not None and model.reuse is True
+    assert [s.reuse for s in model.stages] == [True, False, True]
+
+
+def test_a_workflow_without_reuse_leaves_every_stage_unset() -> None:
+    model, _ = parse_workflow(WEEKLY_SHORT)
+    assert model is not None and model.reuse is None
+    assert all(s.reuse is None for s in model.stages)
+
+
+def test_reuse_must_be_a_flag() -> None:
+    bad = REUSING.replace("reuse: true", "reuse: yes please")
+    assert ("schema", None, "reuse must be true or false") in rules(bad)

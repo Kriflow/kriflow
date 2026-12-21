@@ -163,7 +163,9 @@ export const followable = (stage: Stage) => stage.type === "swarm" && (stage.sta
  * stage card on a desktop. */
 export function FollowUpBox({ run, stage }: { run: Run; stage: Stage }) {
   const phone = usePhone();
-  const [mode, setMode] = useState<Mode>("follow_up");
+  // A Reused stage has no agent session to continue: it can only be made again (ADR 0038).
+  const again = !!stage.reused_from;
+  const [mode, setMode] = useState<Mode>(again ? "rerun" : "follow_up");
   const [text, setText] = useState("");
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -214,7 +216,7 @@ export function FollowUpBox({ run, stage }: { run: Run; stage: Stage }) {
   const what = stage.name.toLowerCase();
   return (
     <form className="composer msg-box follow-box action-bar" aria-label={`Ask ${stage.name} for a change`} onSubmit={(e) => void send(e)} data-testid="follow-up-box">
-      {!phone && (
+      {!phone && !again && (
         <div className="msg-row">
           <div className="seg" role="group" aria-label="How">
             <button type="button" aria-pressed={!rerun} onClick={() => setMode("follow_up")}>
@@ -248,19 +250,19 @@ export function FollowUpBox({ run, stage }: { run: Run; stage: Stage }) {
           id={`follow-${stage.id}`}
           rows={1}
           value={text}
-          placeholder={rerun ? "Rerun from scratch, with a note if you like..." : phone ? `Ask for a change to ${what}...` : `What should change in ${what}?`}
+          placeholder={again ? "Make again, with a note if you like..." : rerun ? "Rerun from scratch, with a note if you like..." : phone ? `Ask for a change to ${what}...` : `What should change in ${what}?`}
           enterKeyHint={phone ? "enter" : "send"}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !phone) void send(e);
           }}
         />
-        {phone && (
+        {phone && !again && (
           <button type="button" className="icon" aria-label="Rerun from scratch" aria-pressed={rerun} onClick={() => setMode(rerun ? "follow_up" : "rerun")}>
             <Icon name="retry" />
           </button>
         )}
-        <button type="submit" className="icon send" aria-label={rerun ? "Rerun" : "Send"} disabled={!ready}>
+        <button type="submit" className="icon send" aria-label={again ? "Make again" : rerun ? "Rerun" : "Send"} disabled={!ready}>
           <Icon name="send" />
         </button>
       </div>

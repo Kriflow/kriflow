@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -153,6 +154,9 @@ class Results:
         self.data_dir = data_dir
         self.facts = facts
         """Set by the composition root."""
+        self.packs: Callable[[str], dict[str, str]] = lambda _world_id: {}
+        """A world's pinned Skill Packs as a swarm stage starting now would load them; set by
+        the composition root. A reuse lookup keys a swarm stage with them, as its record will."""
 
     def blobs(self, world_id: str) -> Path:
         return self.data_dir / "worlds" / world_id / "results" / "blobs"
@@ -267,7 +271,11 @@ class Results:
         if stage.type == "swarm":
             made["skill_packs"] = run.skill_packs
         cause = run.visit_cause(stage.name)
-        made["cause"] = {"kind": cause.kind, "note": cause.note} if cause else None
+        made["cause"] = None
+        if cause:
+            made["cause"] = {"kind": cause.kind, "note": cause.note}
+            if cause.kind == "rerun" and not cause.note:
+                made["cause"]["salt"] = cause.at  # Make again: a forced fresh make (ADR 0038)
         return scrub.value(made, stage.id, run.id, run.world_id)
 
     def stage_key(self, run: Run, index: int) -> tuple[str, dict[str, Any]]:
@@ -360,6 +368,38 @@ class Results:
             else:
                 shutil.copyfile(blob, target)
         self.storage.use_result(result.world_id, result.key, datetime.now(UTC).isoformat())
+
+    def reuse(self, run: Run, index: int) -> dict[str, Any] | None:
+        """Lay in the stored result of the stage at `index`, when its key has one with every
+        blob, and mark the stage Reused: the marker (who made it, its key, when, what it
+        spent), else None and nothing is written. Only a swarm stage or a connector stage whose
+        tool is `pure`; the caller rules out the rest (reuse off, a publish, a retro)."""
+        stage = run.stages[index]
+        if stage.type == "connector":
+            definition = StageDef(stage.name, stage.type, stage.config)
+            if self.facts(run, definition).get("cache") != "pure":
+                return None
+        elif stage.type == "swarm":  # keyed with the packs its record will see once loaded
+            run = replace(run, skill_packs={**run.skill_packs, **self.packs(run.world_id)})
+        else:
+            return None
+        found = self.lookup(run.world_id, self.stage_key(run, index)[0])
+        if found is None:
+            return None
+        self.materialize(found, run, index)
+        maker = self.storage.get_run(found.run_id)
+        made = next((s for s in maker.stages if s.id == found.stage_id), None) if maker else None
+        marker = {
+            "run_id": found.run_id,
+            "stage_id": found.stage_id,
+            "stage_name": made.name if made else stage.name,
+            "stage_index": made.index if made else index,
+            "key": found.key,
+            "made_at": found.created_at,
+            "saved_usd": found.spend_usd,
+        }
+        self.storage.set_reused(run.id, index, marker)
+        return marker
 
     # Standing Answers
 

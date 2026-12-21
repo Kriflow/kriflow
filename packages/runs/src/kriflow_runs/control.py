@@ -1052,6 +1052,9 @@ class RunControl:
                 not_now = f"{stage.name} has not {'run' if ended else 'finished'}"
             elif change.kind == "follow_up" and stage.type != "swarm":
                 not_now = f"{stage.name} has no agent session to continue: rerun it instead"
+            elif change.kind == "follow_up" and stage.reused_from:
+                not_now = f"{stage.name} was Reused, so no agent session is here to continue:"
+                not_now += " make it again instead"
         else:
             event, start = Skip(stage.index), stage.index
             before = {stage.name: stage.status}

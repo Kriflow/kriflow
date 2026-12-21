@@ -215,6 +215,10 @@ class RunStageView:
     runs_at: str | None = None
     """For a running stage with `not_before`: when it runs, the next such local time at or after
     its visit started (ISO, UTC). Until then it holds no slot and does nothing."""
+    reused_from: dict[str, Any] | None = None
+    """For a `done` stage of a `reuse: true` workflow that was Reused (ADR 0038): the run and
+    stage that made its result, `run_id`, `stage_id`, `stage_name`, `stage_index`, its `key`,
+    `made_at` and `saved_usd`, what making it spent. None for a stage that was made."""
 
 
 @dataclass(frozen=True)

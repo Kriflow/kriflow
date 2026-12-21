@@ -1277,6 +1277,7 @@ def create_app(
         return setup.cache_facts(manifest, called.version, tool, values)
 
     runner.results.facts = key_facts
+    runner.results.packs = lambda world_id: dict(learning_svc.pins.get(world_id))
     runner.offered = lambda run, index: [
         c.path for c in remote.offered(agents.run_artifacts(memory, run, index))
     ]
