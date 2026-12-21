@@ -12,12 +12,13 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-from api_fakes import FAKE_PUBLISH_ENV, sign_in_fake_publish
+from api_fakes import FAKE_PUBLISH_ENV, install, sign_in_fake_publish
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from kriflow_connectors import ConnectorError, FakeTransport, oauth
 from kriflow_connectors.fake_oauth import FakeProvider
+from kriflow_memory import Memory
 
 MAKER = {
     "name": "maker",
@@ -546,3 +547,155 @@ def test_post_it_now_posts_again_under_a_new_key(
     assert len(keys) == 2 and keys[0] != keys[1]
     decisions = running.get(f"/api/runs/{run['id']}").json()["decisions"]
     assert (decisions[-1]["kind"], decisions[-1]["choice"]) == ("posted", "post")
+
+
+# Content-derived Idempotency Keys (ADR 0038): only in a workflow with `reuse: true`
+
+
+def confirmed(
+    client: TestClient, tmp_path: Path, world: str, workflow: str, video: bytes = b"video"
+) -> dict:
+    """A run of `workflow` whose render left `video`, confirmed at its gate."""
+    run = client.post(f"/api/workflows/{workflow}/runs", json={}).json()
+    until(lambda: client.get(f"/api/runs/{run['id']}").json()["status"] == "waiting_gate")
+    render = run["stages"][0]["id"]
+    out = tmp_path / "worlds" / world / "runs" / run["id"] / render / "short.mp4"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(video)
+    assert client.post(f"/api/runs/{run['id']}/decision", json={}).status_code == 200
+    return run
+
+
+def posted_once(
+    client: TestClient, tmp_path: Path, world: str, workflow: str, video: bytes = b"video"
+) -> dict:
+    """`confirmed`, to its end."""
+    run = confirmed(client, tmp_path, world, workflow, video)
+    until(lambda: client.get(f"/api/runs/{run['id']}").json()["status"] in ("done", "failed"))
+    return client.get(f"/api/runs/{run['id']}").json()
+
+
+def publish_md(tmp_path: Path, world: str, run: dict) -> str:
+    folder = tmp_path / "worlds" / world / "runs" / run["id"] / run["stages"][2]["id"]
+    return (folder / "artifacts" / "publish.md").read_text()
+
+
+def test_with_reuse_the_same_post_asked_for_by_a_later_run_is_never_made_twice(
+    running: TestClient, transport: FakeTransport, tmp_path: Path
+) -> None:
+    sign_in_fake_publish(tmp_path)
+    world, workflow = setup(running, "reuse: true\n" + weekly())
+    transport.outputs["publish"] = [
+        {"id": "vid1", "url": "https://youtu.be/vid1", "public": True},
+        {"id": "vid2", "url": "https://youtu.be/vid2", "public": True},
+    ]
+    first = posted_once(running, tmp_path, world, workflow)
+    second = posted_once(running, tmp_path, world, workflow)
+    assert (first["status"], second["status"]) == ("done", "done")
+    keys = [c[2]["idempotency_key"] for c in transport.calls if c[1] == "publish"]
+    assert len(keys) == 1 and keys[0] != first["stages"][2]["id"]  # content-derived
+    text = publish_md(tmp_path, world, second)
+    assert 'links: {"fake_publish": "https://youtu.be/vid1"}\n' in text
+    assert f'reused_from: "{first["id"]}"\n' in text
+    log = running.get(f"/api/runs/{second['id']}/stages/{second['stages'][2]['id']}/log").text
+    assert f"Already done by run {first['id']}" in log
+    # one Publish Record: Outcomes key off the first call
+    records = Memory(tmp_path / "swarmify.db", tmp_path).publish_records(world)
+    assert [p for p, _ in records] == [
+        f"runs/{first['id']}/{first['stages'][2]['id']}/artifacts/publish.md"
+    ]
+
+    third = posted_once(running, tmp_path, world, workflow, b"another cut")  # new content posts
+    assert third["status"] == "done"
+    assert [c[1] for c in transport.calls].count("publish") == 2
+
+
+def test_with_reuse_a_post_cut_off_in_an_earlier_run_asks_whether_it_went_out(
+    running: TestClient, transport: FakeTransport, tmp_path: Path
+) -> None:
+    sign_in_fake_publish(tmp_path)
+    world, workflow = setup(running, "reuse: true\n" + weekly())
+    transport.outputs["publish"] = [ConnectorError("unsure: the upload session did not answer")]
+    confirmed(running, tmp_path, world, workflow)
+    until(lambda: [g["kind"] for g in running.get("/api/gates").json()] == ["posted"])
+    later = confirmed(running, tmp_path, world, workflow)
+    until(lambda: sum(g["kind"] == "posted" for g in running.get("/api/gates").json()) == 2)
+    assert [c[1] for c in transport.calls].count("publish") == 1  # never posted by itself
+    transport.outputs["publish"] = [{"id": "vid2", "url": "https://youtu.be/vid2"}]
+    url = f"/api/runs/{later['id']}/decision"
+    assert running.post(url, json={"choice": "post"}).status_code == 200  # Post it now
+    until(lambda: running.get(f"/api/runs/{later['id']}").json()["status"] == "done")
+    keys = [c[2]["idempotency_key"] for c in transport.calls if c[1] == "publish"]
+    assert len(keys) == 2 and keys[1].startswith(f"{keys[0]}.again")
+
+
+def test_without_reuse_each_run_posts_under_its_own_stage_key_as_before(
+    running: TestClient, transport: FakeTransport, tmp_path: Path
+) -> None:
+    sign_in_fake_publish(tmp_path)
+    world, workflow = setup(running, weekly())
+    transport.outputs["publish"] = [
+        {"id": "vid1", "url": "https://youtu.be/vid1"},
+        {"id": "vid2", "url": "https://youtu.be/vid2"},
+    ]
+    runs = [posted_once(running, tmp_path, world, workflow) for _ in range(2)]
+    keys = [c[2]["idempotency_key"] for c in transport.calls if c[1] == "publish"]
+    assert keys == [r["stages"][2]["id"] for r in runs]
+    assert all("reused_from" not in publish_md(tmp_path, world, r) for r in runs)
+
+
+POSTER = """name = "poster"
+version = "1.0.0"
+contract = 5
+label = "Poster"
+about = "Opens a pull request. A fixture."
+kind = "stage"
+stage_types = ["connector"]
+runtime = "uv"
+command = ["python3", "server.py"]
+
+[cache]
+effect = ["poster"]
+"""
+
+
+def test_with_reuse_a_tool_with_an_outward_effect_is_called_once_for_the_same_content(
+    running: TestClient, transport: FakeTransport, tmp_path: Path
+) -> None:
+    source = tmp_path / "poster"
+    source.mkdir()
+    (source / "swarmify-connector.toml").write_text(POSTER)
+    assert install(running, str(source)).status_code == 201
+    world = running.post("/api/worlds", json={"name": "Code"}).json()["id"]
+    pinned = running.put(f"/api/worlds/{world}/packages/poster", json={"version": "1.0.0"})
+    assert pinned.status_code == 200, pinned.text
+    yaml = """reuse: true
+name: Open a PR
+stages:
+  - connector: pr
+    calls: poster
+    output: pr.md
+    params:
+      title: Same change
+"""
+    saved = running.post(f"/api/worlds/{world}/workflows", json={"yaml": yaml})
+    assert saved.status_code == 201, saved.text
+
+    def opened(args: dict) -> dict:
+        Path(args["output_path"]).write_text(f"PR for {args['idempotency_key'][:8]}\n")
+        return {"url": "https://example.org/pr/1"}
+
+    transport.outputs["poster"] = [opened]
+    runs = []
+    for _ in range(2):
+        run = running.post(f"/api/workflows/{saved.json()['workflow_id']}/runs", json={}).json()
+        until(lambda r=run: running.get(f"/api/runs/{r['id']}").json()["status"] == "done")
+        runs.append(running.get(f"/api/runs/{run['id']}").json())
+    assert [c[1] for c in transport.calls].count("poster") == 1
+    files = [
+        tmp_path / "worlds" / world / "runs" / r["id"] / r["stages"][0]["id"] / "artifacts/pr.md"
+        for r in runs
+    ]
+    assert files[1].read_text() == files[0].read_text()  # the files the first call left
+    call = running.get(f"/api/stages/{runs[1]['stages'][0]['id']}/call").json()
+    assert (call["status"], call["request"]["reused_from"]) == ("done", runs[0]["id"])

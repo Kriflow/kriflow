@@ -411,3 +411,82 @@ def test_a_publish_preview_says_a_package_has_no_setup_before_a_person_approves(
     connectors.save_setup(W, "clicks", {"token": "t"}, {})
     shown = connectors.publish_preview(W, config)
     assert shown is not None and shown["problems"] == []
+
+
+# Content-derived Idempotency Keys (ADR 0038, opt-in: `content_key` given only with reuse on)
+
+CK = "c" * 64
+
+
+def test_a_post_made_under_a_content_key_is_never_made_again_by_a_later_run(
+    connectors: Connectors, transport: FakeTransport
+) -> None:
+    poster(connectors)
+    transport.outputs["publish"] = [{"url": "https://hooks.example/m1"}]
+    first = connectors.run_stage(W, "run_1", "stage_1", stage(), content_key=CK)
+    assert transport.calls[0][2]["idempotency_key"] == CK
+    again = connectors.run_stage(W, "run_2", "stage_2", stage(), content_key=CK)
+    assert len(transport.calls) == 1  # the later run calls nothing
+    assert (again.idempotency_key, again.run_id, again.status) == ("stage_2", "run_2", "done")
+    assert again.response == first.response and again.request["reused_from"] == "run_1"
+    assert connectors.publish_result(again)["links"] == {"webhook": "https://hooks.example/m1"}
+    # other content is another post
+    connectors.run_stage(W, "run_3", "stage_3", stage(), content_key="d" * 64)
+    assert len(transport.calls) == 2
+
+
+def test_a_post_cut_off_in_an_earlier_run_asks_whether_it_went_out(
+    connectors: Connectors, transport: FakeTransport
+) -> None:
+    poster(connectors)
+    transport.outputs["publish"] = [ConnectorError("unsure: the upload session did not answer")]
+    with pytest.raises(Unsure):
+        connectors.run_stage(W, "run_1", "stage_1", stage(), content_key=CK)
+    with pytest.raises(Unsure):  # the later run asks too, never posting by itself
+        connectors.run_stage(W, "run_2", "stage_2", stage(), content_key=CK)
+    assert len(transport.calls) == 1
+    connectors.answer_unsure("stage_2", None)  # Post it now, in the later run
+    transport.outputs["publish"] = [{"url": "https://hooks.example/m2"}]
+    connectors.run_stage(W, "run_2", "stage_2", stage(), content_key=CK)
+    keys = [c[2]["idempotency_key"] for c in transport.calls]
+    assert keys[0] == CK and keys[1].startswith(f"{CK}.again")
+    # the post it made is what a third run finds
+    third = connectors.run_stage(W, "run_3", "stage_3", stage(), content_key=CK)
+    assert len(transport.calls) == 2
+    assert connectors.publish_result(third)["links"] == {"webhook": "https://hooks.example/m2"}
+
+
+def test_a_post_a_person_said_went_out_is_not_made_by_a_later_run(
+    connectors: Connectors, transport: FakeTransport
+) -> None:
+    poster(connectors)
+    transport.outputs["publish"] = [ConnectorError("unsure: no answer")]
+    with pytest.raises(Unsure):
+        connectors.run_stage(W, "run_1", "stage_1", stage(), content_key=CK)
+    connectors.answer_unsure("stage_1", {"hooks": "https://hooks.example/m1"})  # It posted
+    later = connectors.run_stage(W, "run_2", "stage_2", stage(), content_key=CK)
+    assert len(transport.calls) == 1
+    assert connectors.publish_result(later)["recorded_by"] == "person"
+
+
+def test_a_post_that_failed_cleanly_in_a_safely_resuming_package_is_made_by_a_later_run(
+    connectors: Connectors, transport: FakeTransport, tmp_path: Path
+) -> None:
+    resumer(connectors, tmp_path)
+    transport.outputs["publish"] = [ConnectorError("the platform said no")]
+    with pytest.raises(ConnectorError):
+        connectors.run_stage(W, "run_1", "stage_1", clicks_stage(), content_key=CK)
+    transport.outputs["publish"] = [{"url": "https://sho.rt/p1"}]
+    made = connectors.run_stage(W, "run_2", "stage_2", clicks_stage(), content_key=CK)
+    assert [c[2]["idempotency_key"] for c in transport.calls] == [CK, CK]  # the platform dedupes
+    assert made.status == "done"
+
+
+def test_without_a_content_key_every_run_calls_under_its_stage_id_as_before(
+    connectors: Connectors, transport: FakeTransport
+) -> None:
+    poster(connectors)
+    transport.outputs["publish"] = [{"url": "https://hooks.example/m1"}] * 2
+    connectors.run_stage(W, "run_1", "stage_1", stage())
+    connectors.run_stage(W, "run_2", "stage_2", stage())
+    assert [c[2]["idempotency_key"] for c in transport.calls] == ["stage_1", "stage_2"]

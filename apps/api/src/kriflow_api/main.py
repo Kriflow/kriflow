@@ -72,6 +72,7 @@ from kriflow_api import (
 )
 from kriflow_connectors import (
     FILES,
+    REUSED_FROM,
     ConnectorError,
     Connectors,
     ConnectorTransport,
@@ -1063,6 +1064,22 @@ def create_app(
     def pins(run: Run) -> dict[str, str]:
         return recorded_pins(workflow_svc, run)
 
+    def effect_key(
+        run: Run, stage_id: str, stage: StageDef, connector: str, tool: str, sent: Any
+    ) -> str | None:
+        """An outward-effect call's content-derived Idempotency Key (ADR 0038), only in a
+        workflow with reuse on; None keeps the stage-id keys of every other workflow."""
+        if stage.config.get("reuse") is not True:
+            return None
+        index = next(s.index for s in run.stages if s.id == stage_id)
+        return runner.results.effect_key(run, index, connector, tool, dict(sent or {}))
+
+    def said_before(run: Run, stage_id: str, connector: str, made_by: str) -> None:
+        said = f"Already done by run {made_by} with the same content, so nothing was called again."
+        whiteboard.agent(run.world_id, run.id, stage_id, connector, "worker")
+        whiteboard.log(stage_id, connector, "result", said)
+        whiteboard.update_agent(stage_id, connector, status="done")
+
     def call_connector(run: Run, stage_id: str, stage: StageDef) -> None:
         recorded = pins(run)
         called = registry.find(run.world_id, str(stage.config.get("calls", "")), recorded)
@@ -1085,7 +1102,22 @@ def create_app(
                 config["params"][build_session.PROJECT] = str(found)
                 fingerprint = build_session.fingerprint(found)
                 config["template"] = {"name": str(project), "fingerprint": fingerprint}
-            registry.run_stage(run.world_id, run.id, stage_id, config, run.send_backs, recorded)
+            key = None
+            asked = stage.config.get("params") or {}
+            tool = str(asked.get("tool") or stage.config["calls"])
+            if called is not None and connector_cache.effect(called.manifest, tool):
+                key = effect_key(run, stage_id, stage, called.name, tool, asked)
+            call = registry.run_stage(
+                run.world_id, run.id, stage_id, config, run.send_backs, recorded, key
+            )
+            if made_by := call.request.get(REUSED_FROM):
+                index = next(s.index for s in run.stages if s.id == stage_id)
+                found_result = runner.results.lookup(
+                    run.world_id, runner.results.stage_key(run, index)[0]
+                )
+                if found_result is not None:  # the files the first call's stage left
+                    runner.results.materialize(found_result, run, index)
+                said_before(run, stage_id, call.connector, made_by)
             output = Path(config["params"].get("output_path") or "")
             if output.is_file():  # announce what the connector left as an artifact
                 memory.record(run.world_id, run.id, stage_id, str(stage.config["calls"]), output)
@@ -1119,9 +1151,17 @@ def create_app(
             config["params"]["input_paths"] = [
                 str(run_file(folder, run, str(n))) for n in config["inputs"]
             ]
-        call = registry.run_stage(run.world_id, run.id, stage_id, config, run.send_backs, recorded)
+        key = None
+        if called is not None:
+            key = effect_key(run, stage_id, stage, called.name, "publish", config["confirmed"])
+        call = registry.run_stage(
+            run.world_id, run.id, stage_id, config, run.send_backs, recorded, key
+        )
         out = registry.publish_result(call)
-        if out["already_posted"] or out["recorded_by"]:
+        made_by = call.request.get(REUSED_FROM)
+        if made_by:
+            said_before(run, stage_id, call.connector, made_by)
+        elif out["already_posted"] or out["recorded_by"]:
             said = (
                 "A person found the post and gave its links, so nothing was posted again."
                 if out["recorded_by"]
@@ -1156,6 +1196,8 @@ def create_app(
                     for k in ("already_posted", "recorded_by", "comments", "comment_failed")
                     if out[k]
                 },
+                # not a Publish Record of its own: the post is its maker's (ADR 0038)
+                **({REUSED_FROM: made_by} if made_by else {}),
             },
         )
         try:  # the post is out, a private upload too (issue 656): a failure here must not
