@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+import yaml
 
 from kriflow_kernel import MIGRATIONS
 from kriflow_kernel.events import read_after
@@ -125,6 +126,18 @@ def test_an_agents_own_frontmatter_joins_the_artifacts_instead_of_stacking_under
     assert 'title: "Why You Can\'t Tickle Yourself"' in text
     assert 'description: "Your brain cancels your own touch."' in text
     assert 'hashtags: ["#shorts"]' in text and text.endswith("# Metadata\n")
+
+
+def test_frontmatter_keeps_any_script_readable_and_still_parses(memory: Memory) -> None:
+    """An agent's SOURCE.md with a Devanagari title was rewritten as "\\u0928...": committed to a
+    repository as it is, and read raw by people and tools there. YAML-unsafe characters (a line
+    separator, a C1 control) stay escaped, so the block still parses."""
+    content = '---\ntitle: "नक्सा / The Map"\nodd: "a\\u2028b\\x85c"\n---\n\n# Map\n'
+    rel = memory.write_artifact("w1", "r1", "s1", "worker-1", "SOURCE.md", content)
+    text = (memory.world_folder("w1") / rel).read_text()
+    assert 'title: "नक्सा / The Map"' in text, text
+    front = yaml.safe_load(text.split("---\n")[1])
+    assert front["title"] == "नक्सा / The Map" and front["odd"] == "a\u2028b\x85c"
 
 
 def test_a_typed_artifact_carries_its_type_and_fields_in_frontmatter(memory: Memory) -> None:
