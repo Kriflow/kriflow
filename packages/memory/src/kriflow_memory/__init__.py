@@ -532,11 +532,15 @@ class Memory:
         return card_status(library(self.world_folder(world_id)), promoted)
 
     def publish_records(self, world_id: str) -> list[tuple[str, dict[str, Any]]]:
-        """Every publish artifact of the world: (path relative to the world folder, fields)."""
+        """Every publish artifact of the world: (path relative to the world folder, fields).
+        One a later run recorded of a post an earlier run made (`reused_from`, ADR 0038) is not
+        a record of its own: the post's Outcomes stay on its maker's."""
         world = self.world_folder(world_id)
+        found = [(p, _split(p.read_text())[0]) for p in world.glob("runs/*/*/artifacts/publish.md")]
         return [
-            (str(p.relative_to(world)), _with_outcomes(p, _split(p.read_text())[0]))
-            for p in sorted(world.glob("runs/*/*/artifacts/publish.md"))
+            (str(p.relative_to(world)), _with_outcomes(p, fields))
+            for p, fields in sorted(found, key=lambda x: x[0])
+            if "reused_from" not in fields
         ]
 
     def record_outcome(

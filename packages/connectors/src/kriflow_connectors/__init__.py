@@ -92,6 +92,7 @@ __all__ = [
     "FILES",
     "KINDS",
     "MIGRATIONS",
+    "REUSED_FROM",
     "STAGE_TYPES",
     "VISIBILITY_LABEL",
     "VISIBLE",
@@ -177,6 +178,9 @@ _RUNTIMES = {
 
 AGAIN = "post again: a person checked it did not go out"
 """A publish call's error once Post it now was answered at its gate: it calls again, new key."""
+REUSED_FROM = "reused_from"
+"""In a call's request: the run whose call, under the same content-derived Idempotency Key,
+this one's record was taken from (ADR 0038)."""
 _UNSURE = re.compile(r"\bunsure:\s*(.*)", re.S)
 
 
@@ -1890,17 +1894,26 @@ class Connectors:
         config: dict[str, Any],
         visit: int = 0,
         pins: Mapping[str, str] | None = None,
+        content_key: str | None = None,
     ) -> Call:
         """Call the stage's connector once per visit to the stage, `visit` being the run's send-back
         count, at the package version `pins` (the workflow version's) names. A finished call is
         returned as recorded; a long job interrupted by a crash resumes polling instead of calling
-        again. A call from an earlier visit is replaced: the stage reruns after a send-back."""
+        again. A call from an earlier visit is replaced: the stage reruns after a send-back.
+
+        `content_key`, a content-derived Idempotency Key (ADR 0038, given only for an outward
+        effect in a workflow with reuse on), is the call's key in place of the stage id, and the
+        world's call under it counts as this stage's: done, the stage finishes with its response
+        and calls nothing (`reused_from` in its request names the run that made it); cut off or
+        failed, this stage goes on from it as a replay of that call would."""
         named = (config.get("params") or {}).get(LOGIN)
         login = str(named) if named else None
         config = {**config, "params": _without_login(config.get("params"))}
         done = self.storage.get_call(stage_id)
         if done is not None and done.visit != visit:
             done = None
+        if done is None and content_key is not None:
+            done = self._made_before(world_id, run_id, stage_id, visit, content_key)
         if done is not None and done.status == "done":
             return done
         name = str(config.get("calls", ""))
@@ -1918,7 +1931,7 @@ class Connectors:
         if not connector.has_server:
             raise ConnectorError(f"connector '{name}' has no MCP server installed yet")
         # a new key per visit, so a connector that dedupes on it does the rework
-        key = f"{stage_id}.{visit}" if visit else stage_id
+        key = content_key or (f"{stage_id}.{visit}" if visit else stage_id)
         if (
             done is not None
             and done.status == "failed"
@@ -1961,6 +1974,30 @@ class Connectors:
                     self._cancel(connector, call, tool)
                 call = self._poll(connector, call, tool)
         return call
+
+    def _made_before(
+        self, world_id: str, run_id: str, stage_id: str, visit: int, content_key: str
+    ) -> Call | None:
+        """The world's call under `content_key`, recorded as this stage's: its job, if it still
+        runs, stays its maker's (cut off, as far as this stage knows)."""
+        made = self.storage.call_by_content(world_id, content_key)
+        if made is None:
+            return None
+        now = _now()
+        return self.storage.save_call(
+            replace(
+                made,
+                idempotency_key=stage_id,
+                run_id=run_id,
+                visit=visit,
+                status="running" if made.status == "polling" else made.status,
+                job_id=None,
+                poll_tool=None,
+                request={**made.request, REUSED_FROM: made.request.get(REUSED_FROM, made.run_id)},
+                started_at=now,
+                updated_at=now,
+            )
+        )
 
     def answer_unsure(self, stage_id: str, links: dict[str, str] | None) -> None:
         """A person's answer at the "Did this post go out?" gate of the stage's publish call:

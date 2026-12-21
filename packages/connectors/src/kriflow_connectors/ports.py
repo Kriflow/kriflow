@@ -44,6 +44,11 @@ class Storage(Protocol):
 
     def get_call(self, idempotency_key: str) -> Call | None: ...
 
+    def call_by_content(self, world_id: str, content_key: str) -> Call | None:
+        """The world's call made under a content-derived Idempotency Key, or under one of its
+        Post it now keys (`<key>.again<n>`): a done one first, else the latest (ADR 0038)."""
+        ...
+
     def save_call(self, call: Call) -> Call:
         """Upsert the call and append its `connector_call.updated` event in one transaction."""
         ...

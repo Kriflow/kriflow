@@ -314,6 +314,27 @@ class Results:
         made = scrub.value(made, stage.id, run.id, run.world_id)
         return content_hash(made), made
 
+    def effect_key(
+        self, run: Run, index: int, connector: str, tool: str, sent: dict[str, Any]
+    ) -> str:
+        """The content-derived Idempotency Key of an outward-effect call (ADR 0038): the world,
+        connector, tool, what it sends (a publish's confirmed fields, another tool's params, run
+        values as placeholders) and the identities of the stage's declared inputs. The same
+        post asked for again, by any run of the world, has the same key, unless a person asked
+        for it to be made again (a Rerun with no note, the forced fresh make)."""
+        stage = run.stages[index]
+        names = [stage.config.get("input"), *(stage.config.get("inputs") or [])]
+        cause = run.visit_cause(stage.name)
+        made = {
+            "world": run.world_id,
+            "connector": connector,
+            "tool": tool,
+            "sent": json.loads(normalize(canonical(sent), self.data_dir, run)),
+            "inputs": {str(n): self._input(run, index, str(n)) for n in names if n},
+            "again": cause.at if cause and cause.kind == "rerun" and not cause.note else None,
+        }
+        return content_hash(scrub.value(made, stage.id, run.id, run.world_id))
+
     def gate_hash(
         self, run: Run, index: int, preview: dict[str, Any] | None = None
     ) -> tuple[str, str]:

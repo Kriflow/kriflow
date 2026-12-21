@@ -65,6 +65,19 @@ class SqliteStorage:
             ).fetchone()
             return _call(row) if row else None
 
+    def call_by_content(self, world_id: str, content_key: str) -> Call | None:
+        # ponytail: an unindexed scan of the world's calls (one row per connector stage); add a
+        # column with an index if the ledger ever grows past a few thousand rows a world
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM connector_calls WHERE world_id = ?"
+                " AND (json_extract(request, '$.idempotency_key') = ?"
+                " OR json_extract(request, '$.idempotency_key') LIKE ?)"
+                " ORDER BY status = 'done' DESC, updated_at DESC LIMIT 1",
+                (world_id, content_key, f"{content_key}.again%"),
+            ).fetchone()
+            return _call(row) if row else None
+
     def save_call(self, call: Call) -> Call:
         # a World Login's values never reach the call record or its event (scrub.py)
         fields = scrub.value(asdict(call), run_id=call.run_id)
