@@ -39,7 +39,7 @@ STAGE_FIELDS: dict[str, set[str]] = {
         "login",
     },
     "gate": {"ask", "kind", "max_send_backs", "picks", "entry"},
-    "connector": {"calls", "input", "inputs", "output", "params", "not_before"},
+    "connector": {"calls", "input", "inputs", "output", "params", "not_before", "unattended"},
     "workflow": {
         "runs", "take", "for_each", "as", "max_parallel", "approve", "not_before", "from_list",
         "runs_by",
@@ -240,10 +240,15 @@ def _parse_stage(
         params = raw.get("params", {})
         if input_ and inputs:
             f.fail("give input or inputs, not both")
-        if not isinstance(params, dict):
+        unattended = raw.get("unattended", False)
+        if not isinstance(unattended, bool):
+            f.fail("unattended must be true or false")
+        elif not isinstance(params, dict):
             f.fail("params must be a mapping")
         else:
-            stage = ConnectorStage(stage_name, calls, input_, output, params, inputs, not_before)
+            stage = ConnectorStage(
+                stage_name, calls, input_, output, params, inputs, not_before, unattended
+            )
     else:
         runs_by = _runs_by(raw.get("runs_by"), f)
         runs = f.text("runs", required="runs_by" not in raw)

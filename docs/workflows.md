@@ -31,7 +31,7 @@ stages:
 ```
 
 Rules checked on every save and by the editor as you type, each reported with its stage and a
-rule name: a publish connector must come right after a gate (ADR 0007); workflow stages may not
+rule name: a publish connector must come right after a gate unless the stage sets `unattended: true` (ADR 0007); workflow stages may not
 form a cycle and may nest at most two deep (ADR 0013); every connector must exist in the world and
 allow the stage type; a connector's `input`, and each of its `inputs`, must be produced by an earlier stage (a stage names
 `input` or `inputs`, not both); a swarm stage may `produce` only text files (`video.mp4` comes from

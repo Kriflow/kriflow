@@ -1133,7 +1133,13 @@ class RunControl:
             return "nothing would change", index
         if index >= len(stages):
             return "the Fork would have nothing to run", index
-        if index and (shown := self.previews(run, stages[index], {})) and not shown.private:
+        ungated = stages[index].config.get("unattended") is True
+        if (
+            index
+            and not ungated
+            and (shown := self.previews(run, stages[index], {}))
+            and not shown.private
+        ):
             index -= 1  # the gate the publish follows asks a person again, with a fresh preview
         if run.status in TERMINAL:
             return None, index

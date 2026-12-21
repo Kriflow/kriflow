@@ -70,6 +70,9 @@ class ConnectorStage:
     not_before: str | None = None
     """A local time with its timezone (`17:00 America/Toronto`): the stage waits for the next
     such time at or after its turn comes."""
+    unattended: bool = False
+    """The owner's opt-out of ADR 0007 for this stage: a publish stage posts with no gate before
+    it, so a workflow can run with no person at all. Written in the workflow, never defaulted."""
     type: Literal["connector"] = "connector"
 
 

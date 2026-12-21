@@ -1506,7 +1506,13 @@ def _execute(run_id: str, index: int) -> bool | str:
     if run is None:
         raise KeyError(f"run not found: {run_id}")
     shown = runner.previews(run, stage, {}) if stage.type == "connector" else None
-    if shown is not None and not shown.private and not _gated(runner, run, index):
+    unattended = stage.config.get("unattended") is True  # the owner's opt-out (ADR 0007)
+    if (
+        shown is not None
+        and not shown.private
+        and not unattended
+        and not _gated(runner, run, index)
+    ):
         # The editor refuses this too, but a connector can turn publish after the save.
         raise PermissionError(
             f"'{stage.name}' calls a publish connector, so it runs only right after an answered"
