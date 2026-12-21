@@ -16,7 +16,7 @@ Learning reads events and files; it changes behaviour only through that gate, wh
 """
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,12 +43,15 @@ from kriflow_learning.retro import (
     Retro,
     check_skill,
     evidence,
+    gather,
     parse_retro,
     prompt,
     proposal_markdown,
     published,
     recurrences,
 )
+from kriflow_learning.retro import TYPES as RETRO_TYPES
+from kriflow_learning.scorecard import TYPES as SCORECARD_TYPES
 from kriflow_learning.scorecard import scorecard
 from kriflow_learning.skills import PackSkill, SkillFiles
 from kriflow_learning.sqlite import MIGRATIONS, SqliteStorage
@@ -58,6 +61,8 @@ __all__ = [
     "MIGRATIONS",
     "RECURRENCE",
     "RETRO_SCHEMA",
+    "RETRO_TYPES",
+    "SCORECARD_TYPES",
     "SKILL_NAME",
     "Ask",
     "Evidence",
@@ -332,13 +337,14 @@ class Learning:
         stage_id: str,
         workflow_id: str | None,
         workflow_yaml: str | None,
-        events: list[Event],
+        events: Iterable[Event],
         ask: Ask,
     ) -> Proposal | None:
         """Run the retro session over the run's evidence. Returns the proposal it recorded, or
         None when it proposed nothing. A proposal is also a `proposal.md` artifact of the stage.
         One against a skill of a Skill Pack the world pins is recorded as an upstream suggestion
         (its `pack` set), with its evidence: no decision on it writes a world file."""
+        events = gather(events, run_id)  # the stream is read once, as it streams in
         run = evidence(events, run_id)
         recurring = recurrences(events, workflow_id) if workflow_id else []
         skills = [(s.name, s.content) for s in self.skills(world_id)]

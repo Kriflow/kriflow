@@ -1,5 +1,6 @@
 """Storage port of the Worlds context (ADR 0012). SQLite is the adapter; Postgres is the seam."""
 
+from collections.abc import Iterator, Sequence
 from typing import Any, Protocol
 
 from kriflow_kernel import Event
@@ -34,6 +35,10 @@ class Storage(Protocol):
 
     def events_after(self, world_id: str | None, after_seq: int) -> list[Event]:
         """One world's events after `after_seq`, or every world's when `world_id` is None."""
+        ...
+
+    def events_of(self, world_id: str, types: Sequence[str] = ()) -> Iterator[Event]:
+        """One world's whole stream, only of `types` when given, read as it is iterated."""
         ...
 
     def last_seq(self) -> int:

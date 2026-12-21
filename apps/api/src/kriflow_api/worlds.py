@@ -201,7 +201,7 @@ def router(
         A world that never existed is a 404. A deleted one still streams, so `world.deleted`
         reaches its subscribers.
         """
-        if worlds.get(world_id) is None and not worlds.events_after(world_id, 0):
+        if worlds.get(world_id) is None and next(worlds.events_of(world_id), None) is None:
             raise HTTPException(404, "world not found")
         return StreamingResponse(
             _stream(worlds, world_id, _start(worlds, last_event_id, since)),

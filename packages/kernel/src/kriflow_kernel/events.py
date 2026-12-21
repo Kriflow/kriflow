@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -48,21 +49,28 @@ def last_seq(conn: sqlite3.Connection) -> int:
 def read_after(conn: sqlite3.Connection, world_id: str | None, after_seq: int) -> list[Event]:
     """Events after `after_seq` in order: one world's, or every world's when `world_id` is None.
     `seq` is one counter across worlds, so either stream resumes from a single Last-Event-ID."""
-    where, args = (
-        ("seq > ?", (after_seq,))
-        if world_id is None
-        else (
-            "world_id = ? AND seq > ?",
-            (world_id, after_seq),
-        )
-    )
+    return list(iter_after(conn, world_id, after_seq))
+
+
+def iter_after(
+    conn: sqlite3.Connection, world_id: str | None, after_seq: int, types: Sequence[str] = ()
+) -> Iterator[Event]:
+    """`read_after` one row at a time, only of `types` when given. A fold over a long world's
+    whole stream reads it this way: a list of it held every payload at once (1.2 GB of JSON in
+    a world two months old), and the allocator kept that peak after it was freed."""
+    where, args = "seq > ?", [after_seq]
+    if world_id is not None:
+        where, args = "world_id = ? AND seq > ?", [world_id, after_seq]
+    if types:
+        where += f" AND type IN ({', '.join('?' * len(types))})"
+        args = [*args, *types]
     rows = conn.execute(
         "SELECT seq, id, world_id, run_id, ts, type, payload FROM events"
         f" WHERE {where} ORDER BY seq",
         args,
-    ).fetchall()
-    return [
-        Event(
+    )
+    for r in rows:
+        yield Event(
             r["id"],
             r["world_id"],
             r["type"],
@@ -71,5 +79,3 @@ def read_after(conn: sqlite3.Connection, world_id: str | None, after_seq: int) -
             r["run_id"],
             r["seq"],
         )
-        for r in rows
-    ]

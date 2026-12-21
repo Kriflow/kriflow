@@ -10,7 +10,7 @@ Sprite packs, the art skins draw the cast with, are installed once per install (
 
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -249,7 +249,7 @@ class Worlds:
         world = self.get(world_id)
         if world is None:
             return None
-        records = cast.records(self.events_after(world_id))
+        records = cast.records(self.events_of(world_id, cast.TYPES))
         count = min(agent_count or world.agent_count, MAX_AGENTS)
         return cast.members(count, self.storage.cast_edits(world_id), records)
 
@@ -288,6 +288,11 @@ class Worlds:
 
     def events_after(self, world_id: str | None, after_seq: int = 0) -> list[Event]:
         return self.storage.events_after(world_id, after_seq)
+
+    def events_of(self, world_id: str, types: Sequence[str] = ()) -> Iterator[Event]:
+        """The world's whole stream (only `types` when given) one event at a time: what a fold
+        over it reads, so a long world's log is never held at once."""
+        return self.storage.events_of(world_id, types)
 
     def last_seq(self) -> int:
         return self.storage.last_seq()

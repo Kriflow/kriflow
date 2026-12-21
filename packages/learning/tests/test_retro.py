@@ -12,6 +12,7 @@ from kriflow_learning import (
     Recurrence,
     check_skill,
     evidence,
+    gather,
     parse_retro,
     recurrences,
 )
@@ -368,3 +369,29 @@ def test_the_retro_sees_the_follow_ups_people_asked_of_a_finished_stage() -> Non
         ("follow_up", "draft", "Cut the third point.")
     ]
     assert "- draft: Cut the third point." in prompt(e, [], [], [], None)
+
+
+def test_what_a_retro_gathers_folds_the_same_as_the_whole_stream() -> None:
+    """A retro reads the world's stream once and keeps only what its folds read: the newest
+    snapshot of each run, the tasks people added, its own run's log, verdicts and outcomes."""
+    failed = [{"id": "s0", "name": "research", "type": "swarm", "status": "failed", "error": "x"}]
+    seen = {"path": "runs/run_0/s/artifacts/publish.md", "primary": "views"}
+    added = {"run_id": "run_1", "stage_id": "s0", "title": "Shorter", "added_by": "operator"}
+    line = {"agent": "w", "kind": "error"}
+    events = [
+        run_event("run_0", [], created_at="2026-11-01T00:00:00+00:00", log="x" * 1000),
+        run_event("run_1", [], status="running", created_at="2026-11-02"),
+        run_event("run_0", [decision("review", send_back_to="research")], created_at="2026-11-01"),
+        ev("task.updated", {"id": "t1", **added}),
+        ev("task.updated", {"id": "t2", **added, "added_by": "planner"}),
+        ev("agent.logged", {**line, "stage_id": "s0", "detail": "a"}, "run_1"),
+        ev("agent.logged", {**line, "stage_id": "s9", "detail": "b"}, "run_0"),
+        ev("verdict.created", {"run_id": "run_1", "stage_id": "s0", "loop": 1, "passed": False}),
+        ev("outcome.recorded", {**seen, "metrics": {"views": 7}}, "run_0"),
+        run_event("run_1", [], status="running", stages=failed, created_at="2026-11-02"),
+    ]  # fmt: skip
+    kept = gather(events, "run_1")
+    assert len(kept) == 6  # one snapshot per run, one person's task, run_1's log line
+    assert evidence(kept, "run_1") == evidence(events, "run_1")
+    assert recurrences(kept, "wf_1") == recurrences(events, "wf_1")
+    assert published(kept, "wf_1") == published(events, "wf_1") == ["Short (run_0): views 7"]

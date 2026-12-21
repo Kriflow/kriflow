@@ -5,11 +5,14 @@ Primary Metric, an event from before outcomes were generic counting as views, th
 the `_percent` and `_seconds` metrics, averaged across the run's posts)."""
 
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime
 
 from kriflow_kernel import Event
 from kriflow_learning.model import RunScore
 
+TYPES = ("run.updated", "verdict.created", "outcome.recorded")
+"""The events `scorecard` folds."""
 RETENTION = ("_percent", "_seconds")
 """The suffixes of retention metrics: averages, so a run's posts average them, never add."""
 
@@ -30,7 +33,7 @@ def duration(stages: list[dict]) -> float | None:
     return (max(ends) - min(starts)).total_seconds() if ends else None
 
 
-def scorecard(events: list[Event], workflow_id: str) -> list[RunScore]:
+def scorecard(events: Iterable[Event], workflow_id: str) -> list[RunScore]:
     """Every run of the workflow, oldest first."""
     runs: dict[str, dict] = {}
     first: dict[str, dict[str, bool]] = defaultdict(dict)  # run -> stage -> first verdict passed

@@ -6,12 +6,13 @@ package's `MIGRATIONS` folder before constructing it.
 
 import json
 import sqlite3
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from kriflow_kernel import Event
-from kriflow_kernel.events import append, last_seq, read_after
+from kriflow_kernel.events import append, iter_after, last_seq, read_after
 from kriflow_kernel.sqlite import connect
 from kriflow_worlds.model import MODEL_ROLES, CastEdit, Skin, World
 from kriflow_worlds.packs import Casting
@@ -150,6 +151,10 @@ class SqliteStorage:
     def events_after(self, world_id: str | None, after_seq: int) -> list[Event]:
         with self._conn() as conn:
             return read_after(conn, world_id, after_seq)
+
+    def events_of(self, world_id: str, types: Sequence[str] = ()) -> Iterator[Event]:
+        with self._conn() as conn:
+            yield from iter_after(conn, world_id, 0, types)
 
     def last_seq(self) -> int:
         with self._conn() as conn:
