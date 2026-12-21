@@ -508,3 +508,36 @@ def test_a_template_downloads_as_a_zip_and_deletes_only_once_confirmed(
     }
     assert (build / "src/index.ts").read_bytes() == files["src/index.ts"]
     assert client.delete(f"{url}?confirm=true").status_code == 404
+
+
+def test_a_fork_on_the_current_version_keeps_the_gate_answer_and_runs_the_new_stages(
+    running: TestClient, script: Script, transport: FakeTransport
+) -> None:
+    world, workflow = setup(running)
+    source = run_to_done(running, workflow)
+    saved = running.post(
+        f"/api/workflows/{workflow}/versions",
+        json={
+            "yaml": SHORT.replace(
+                "calls: render_video", "calls: render_video\n    params: {quality: high}"
+            )
+        },
+    )
+    assert saved.status_code == 201, saved.json()
+
+    forked = running.post(f"/api/runs/{source['id']}/fork", json={"stage": 2, "current": True})
+    assert forked.status_code == 201, forked.json()
+    fork = forked.json()
+    assert fork["workflow_version"] == 2
+    assert [s["status"] for s in fork["stages"]] == ["done", "done", "pending"]
+    assert [d["choice"] for d in fork["decisions"]] == ["1"]
+    assert fork["stages"][2]["config"]["params"] == {"quality": "high"}
+    until(lambda: get(running, fork["id"])["status"] == "done")
+
+    renamed = SHORT.replace("gate: pick", "gate: choose")
+    assert (
+        running.post(f"/api/workflows/{workflow}/versions", json={"yaml": renamed}).status_code
+        == 201
+    )
+    refused = running.post(f"/api/runs/{source['id']}/fork", json={"stage": 2, "current": True})
+    assert refused.status_code == 409 and "pick" in refused.json()["detail"]

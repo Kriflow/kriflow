@@ -369,7 +369,7 @@ test("failed: where it stopped, what was kept, that nothing was posted, the outp
   await expect.element(screen.getByTestId("stage-log")).toMatchTextContent(/Bundling 100%\s*Error: No composition with the ID Shortt found\./);
   await (await runMenu(screen)).getByRole("menuitem", { name: /^Fork from video/ }).click();
   await vi.waitFor(() => expect(router.state.location.pathname).toBe("/worlds/world_1/runs/run_2"));
-  expect(body).toEqual({ stage: 2 });
+  expect(body).toEqual({ stage: 2, current: false });
 });
 
 test("paused and aborted say where, and an abort names what was kept", async () => {

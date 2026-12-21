@@ -339,12 +339,15 @@ class RunControl:
         except ValueError as exc:
             raise MonthSpent(str(exc)) from exc
 
-    def fork(self, run_id: str, index: int) -> Run:
+    def fork(self, run_id: str, index: int, current: bool = False) -> Run:
         """Start a Fork: a new run of the same workflow version that copies `run_id` (rows and
-        files) up to stage `index` and runs on from there. Raises KeyError for an unknown run,
-        ValueError for an index outside the run and Illegal when a stage before `index` has
-        not finished, or the run is a child, whose Fork the parent would never see (issue 649):
-        its Item goes again from the parent instead."""
+        files) up to stage `index` and runs on from there. With `current` the stages from
+        `index` on are the workflow's current version's (its package versions included), so a
+        fix saved since reaches a run whose gate answers and paid work are kept; refused unless
+        that version's stages before `index` are the run's by name and type. Raises KeyError
+        for an unknown run, ValueError for an index outside the run and Illegal when a stage
+        before `index` has not finished, or the run is a child, whose Fork the parent would
+        never see (issue 649): its Item goes again from the parent instead."""
         source = self.storage.get_run(run_id)
         if source is None:
             raise KeyError(f"run not found: {run_id}")
@@ -358,13 +361,34 @@ class RunControl:
                 f"stage {unfinished[0].name} has not finished, so the run cannot fork from"
                 f" {source.stages[index].name}"
             )
-        if source.workflow_id is not None and self.pin is not None:
+        fork, stages = self._new_fork(source), None
+        if current:
+            fork, stages = self._on_current(source, fork, index)
+        elif source.workflow_id is not None and self.pin is not None:
             self.pin(source.workflow_id, source.workflow_version)  # today's check, or raises
-        run = self.storage.fork(self._new_fork(source), source, index)
+        run = self.storage.fork(fork, source, index, stages)
         copy_run_files(self.data_dir, source, run, index, self._older(source))
         self._attach(source, run)
         self._enqueue(run)
         return run
+
+    def _on_current(self, source: Run, fork: Run, index: int) -> tuple[Run, list[StageDef]]:
+        """The Fork on its workflow's current version, which passes today's check, and that
+        version's stages; Illegal when its stages before `index` are not the run's."""
+        if source.workflow_id is None or self.pin is None:
+            raise Illegal("the run has no saved workflow, so it has no current version")
+        pinned = self.pin(source.workflow_id)  # today's check, or raises
+        if index >= len(pinned.stages):
+            raise Illegal(f"v{pinned.version} has no stage {index + 1} to run from")
+        have = [(s.name, s.type) for s in source.stages[:index]]
+        want = [(d.name, d.type) for d in pinned.stages[:index]]
+        if have != want:
+            names = ", ".join(n for n, _ in want) or "none"
+            raise Illegal(
+                f"v{pinned.version}'s stages before {pinned.stages[index].name} ({names}) are"
+                f" not the run's ({', '.join(n for n, _ in have)}), so its work cannot carry over"
+            )
+        return replace(fork, workflow_version=pinned.version), pinned.stages
 
     def _older(self, run: Run) -> tuple[Run, ...]:
         """The runs `run` was forked from, nearest first."""

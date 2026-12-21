@@ -149,6 +149,44 @@ def test_a_fork_needs_every_earlier_stage_finished(runner: Runner) -> None:
     at(runner, fork.id, "waiting_gate")
 
 
+def test_a_fork_on_the_current_version_keeps_earlier_stages_and_decisions_and_runs_the_rest_anew(
+    runner: Runner, connector: FakeConnector, tmp_path: Path
+) -> None:
+    """Chada reel run, 2026-12-21: its build failed on an old package pin; the owner's gate
+    answers and paid voice takes before it must carry onto the fixed workflow version."""
+    source = finished_short(runner, tmp_path)
+    fixed = StageDef("render", "connector", {"calls": "remotion_render", "input": "script.md",
+                                             "version": "2.0.0"})  # fmt: skip
+    runner.pin = lambda _id, n=None: Pinned(
+        "world_a", "wf", n or 4, "Short", [RESEARCH, PICK, fixed]
+    )
+
+    fork = runner.fork(source.id, 2, current=True)
+    assert (fork.workflow_version, fork.fork_stage_index) == (4, 2)
+    assert [s.status for s in fork.stages] == ["done", "done", "pending"]
+    assert fork.stages[2].config == fixed.config, "the later stages are the current version's"
+    (decision,) = fork.decisions
+    assert decision.choice == "idea 1", "the gate is not asked again"
+    at(runner, fork.id, "done")
+    assert called(connector) == ["research", "render", "render"]
+
+
+def test_a_fork_on_the_current_version_refuses_when_earlier_stages_changed(
+    runner: Runner, tmp_path: Path
+) -> None:
+    source = finished_short(runner, tmp_path)
+    renamed = StageDef("choose", "gate", {"ask": "Pick one.", "kind": "pick"})
+    runner.pin = lambda _id, n=None: Pinned(
+        "world_a", "wf", n or 4, "Short", [RESEARCH, renamed, RENDER]
+    )
+    with pytest.raises(Illegal, match="v4.*pick"):
+        runner.fork(source.id, 2, current=True)
+    runner.pin = lambda _id, n=None: Pinned("world_a", "wf", n or 4, "Short", [RESEARCH, PICK])
+    with pytest.raises(Illegal, match="v4 has no stage 3"):
+        runner.fork(source.id, 2, current=True)
+    assert [r.id for r in runner.list_all("world_a")] == [source.id]
+
+
 def test_a_promote_skips_the_earlier_stages_and_places_the_artifact_as_input(
     runner: Runner, connector: FakeConnector, tmp_path: Path
 ) -> None:

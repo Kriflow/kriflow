@@ -198,6 +198,10 @@ class ApplyChange(Change):
 class Fork(BaseModel):
     stage: int = Field(ge=0)
     """The first stage that runs anew; every stage before it is copied from the run."""
+    current: bool = False
+    """Run the stages from `stage` on as the workflow's current version has them (its package
+    versions included), not the run's own version. Refused unless that version's stages before
+    `stage` are the run's by name and type."""
 
 
 class Promote(BaseModel):
@@ -514,9 +518,10 @@ def router(
     @api.post("/runs/{run_id}/fork", status_code=201, responses=ACTION_ERRORS, response_model=Run)
     def fork(run_id: str, body: Fork) -> Run | JSONResponse:
         """A new run of the same workflow version that copies this one, rows and files, up to
-        `stage` and runs on from there. Every earlier stage must have finished. 409 with the
-        violations when that version fails today's workflow check."""
-        return starting(lambda: runner.fork(run_id, body.stage))
+        `stage` and runs on from there. Every earlier stage must have finished. With `current`
+        the rest runs on the workflow's current version, keeping the copied stages' work and
+        gate answers. 409 with the violations when that version fails today's workflow check."""
+        return starting(lambda: runner.fork(run_id, body.stage, body.current))
 
     @api.post(
         "/workflows/{workflow_id}/promote",
