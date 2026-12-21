@@ -340,9 +340,15 @@ class Results:
     ) -> tuple[str, str]:
         """The gate at `index`'s key and the Content Hash of what it shows: its own config,
         every earlier stage's identity (the files it offers come from them) and, before a
-        publish stage, the preview's field values as resolved."""
+        publish stage, the preview's field values as resolved and the bytes of the files the
+        publish stage posts (its declared inputs), whichever stage made them: a render by a
+        `never` tool is identified by its ask, and the person saw the video, not the ask."""
         config = keyed(run.stages[index].config)
         shown = {"gate": config, "earlier": self._earlier(run, index), "preview": preview}
+        if preview is not None and index + 1 < len(run.stages):
+            after = run.stages[index + 1].config
+            names = [after.get("input"), *(after.get("inputs") or [])]
+            shown["posts"] = {str(n): self._input(run, index + 1, str(n)) for n in names if n}
         content = content_hash(shown)
         return content_hash({"type": "gate", "config": config, "content": content}), content
 

@@ -165,6 +165,15 @@ def test_excluded_fields_never_change_a_key_or_a_gates_hash(store: Results) -> N
     assert store.gate_hash(run, 2, {"title": "y"}) != gate  # what the gate showed is in it
 
 
+def test_a_publish_gates_content_covers_the_bytes_of_what_it_posts(store: Results) -> None:
+    run = answered(pipeline(store))
+    cut = write(store, run, 1, "script.md", "the cut")  # a `never` tool's: keyed by its ask
+    gate, plain = store.gate_hash(run, 2, {"title": "x"}), store.gate_hash(run, 2)
+    cut.write_text("another cut")
+    assert store.gate_hash(run, 2, {"title": "x"}) != gate  # a new cut is asked about again
+    assert store.gate_hash(run, 2) == plain  # a gate before no publish reads only identities
+
+
 def test_no_secret_reaches_the_key_input(store: Results) -> None:
     run = pipeline(store)
     password = "hunter2-very-secret"
