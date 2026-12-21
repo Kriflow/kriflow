@@ -406,6 +406,13 @@ async def test_mcp_starts_a_run_lists_its_artifacts_and_forks_it(tmp_path: Path)
             assert copied.structured_content
             assert [a["title"] for a in copied.structured_content["result"]] == ["Hooks"]
 
+            assert "run_again" in names
+            again = await client.call_tool("run_again", {"run_id": run["id"]})
+            redo = again.structured_content
+            assert not again.is_error and redo and redo["forked_from"]["id"] == run["id"]
+            until(lambda: status(redo["id"]) == "waiting_gate")  # no reuse: a Fork, as before
+            assert (await client.call_tool("run_again", {"run_id": "run_nope"})).is_error
+
             assert (await client.call_tool("start_run", {"workflow_id": "wf_nope"})).is_error
             assert (await client.call_tool("fork_run", {"run_id": "run_nope", "stage": 1})).is_error
             assert (await client.call_tool("fork_run", {"run_id": run["id"], "stage": 9})).is_error

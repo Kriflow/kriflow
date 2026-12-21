@@ -681,3 +681,36 @@ def test_a_current_version_with_other_stages_before_the_fork_point_starts_the_it
     assert redone.status == "done"
     first, second, third = translate.seen["Paragraph 1"]
     assert first == second == third  # the same given Item
+
+
+def test_a_retried_item_of_a_reusing_workflow_runs_again_and_reuses_what_its_child_finished(
+    runner: Runner, translate: Translate, tmp_path: Path
+) -> None:
+    """ADR 0038: the Item retry is a Run Again of its child, in the family; nothing is copied."""
+
+    def pure(_run: Run, stage: StageDef) -> dict[str, str]:
+        if stage.type != "connector":
+            return {}
+        return {"name": str(stage.config["calls"]), "version": "1", "cache": "pure"}
+
+    runner.results.facts = pure
+    prep, work = (StageDef(d.name, d.type, {**d.config, "reuse": True}) for d in (PREP, TRANSLATE))
+    library(runner, [prep, work, REVIEW], paragraphs=cards(tmp_path, 2))
+    translate.failing["Paragraph 2"] = 2
+    parent = runner.start("world_a", "wf_p", 1, "Book", [LIST, fan()])
+    wait_for(lambda: [(i.status, i.retries) for i in fetch(runner, parent.id).stages[STAGE].items]
+             == [("running", 0), ("failed", 1)], 20)  # fmt: skip
+    failed = next(i.child for i in fetch(runner, parent.id).stages[STAGE].items if i.key == "p2")
+    assert failed is not None
+
+    child = runner.retry_item(parent.id, "p2")
+
+    assert child.parent_run_id == parent.id and child.budget_usd is None
+    assert child.forked_from is None and child.again_from is not None
+    assert child.again_from["run_id"] == failed.id
+    while fetch(runner, parent.id).status != "done":
+        approve(runner, parent.id)
+        wait_for(lambda: True, 0.05)
+    redone = fetch(runner, child.id)
+    assert redone.stages[0].reused_from is not None  # prep was Reused, not copied
+    assert len(translate.seen["Paragraph 2"]) == 3  # it read its given Item each time

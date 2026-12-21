@@ -153,3 +153,45 @@ test("the runs page labels a fork with its source", async () => {
   await expect.element(screen.getByTestId("fork-of").getByRole("link")).toHaveAttribute("href", "/worlds/world_1/runs/run_1");
   expect(screen.getByTestId("fork-of").elements()).toHaveLength(1);
 });
+
+const reusing = run("failed", [
+  stage(0, "research", "swarm", "done", { config: { reuse: true } }),
+  stage(1, "pick", "gate", "done", { config: { reuse: true } }),
+  stage(2, "render", "connector", "failed", { config: { reuse: true } }),
+]);
+
+test("a run of a workflow that reuses runs again instead of forking, the whole run or one stage fresh", async () => {
+  const bodies: unknown[] = [];
+  fakeFetch({
+    "GET /api/runs/run_1": () => Response.json(reusing),
+    "POST /api/runs/run_1/again": async (req) => {
+      bodies.push(await req.json());
+      return Response.json({ ...reusing, id: "run_2", status: "queued" }, { status: 201 });
+    },
+  });
+  const { screen, router } = await mountAt("/worlds/world_1/runs/run_1?stage=stage_0");
+  let menu = await runMenu(screen);
+  expect(menu.getByRole("menuitem", { name: /^Fork/ }).elements()).toHaveLength(0);
+  await expect.element(menu.getByRole("menuitem", { name: /^Run again, making research fresh/ })).toBeVisible();
+  await menu.getByRole("menuitem", { name: /^Run again A new run/ }).click();
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/worlds/world_1/runs/run_2"));
+  expect(bodies).toEqual([{ fresh_stage: null }]);
+
+  const again = await mountAt("/worlds/world_1/runs/run_1?stage=stage_0");
+  menu = await runMenu(again.screen);
+  await menu.getByRole("menuitem", { name: /^Run again, making research fresh/ }).click();
+  await vi.waitFor(() => expect(bodies).toEqual([{ fresh_stage: null }, { fresh_stage: "research" }]));
+});
+
+test("a run again names the run it runs again and the stage it made fresh", async () => {
+  const again = run("queued", reusing.stages, {
+    id: "run_2",
+    again_from: { run_id: "run_1", name: "Render then pick", workflow_version: 1, fresh: "research", at: ts, by: "operator" },
+  });
+  fakeFetch({ "GET /api/runs/run_2": () => Response.json(again) });
+  const { screen } = await mountAt("/worlds/world_1/runs/run_2");
+  await expect
+    .element(screen.getByTestId("again-from"))
+    .toMatchTextContent(/Run again of Render then pick, making research fresh\. Its finished work and answers are reused/);
+  await expect.element(screen.getByTestId("again-from").getByRole("link")).toHaveAttribute("href", "/worlds/world_1/runs/run_1");
+});

@@ -325,8 +325,8 @@ def test_migration_derives_working_statuses_and_frees_entries_stuck_in_them(
     old = tmp_path / "old"
     old.mkdir()
     for f in MIGRATIONS.glob("*.sql"):
-        # the runs' own columns from later (0077, 0078) too, so today's Storage can write the runs
-        if int(f.name[:4]) < 73 or int(f.name[:4]) in (77, 78):
+        # the runs' own columns from later (0077, 0078, 0080) too, so today's Storage writes runs
+        if int(f.name[:4]) < 73 or int(f.name[:4]) in (77, 78, 80):
             shutil.copy(f, old / f.name)
     db = tmp_path / "swarmify.db"
     with closing(connect(db)) as conn:

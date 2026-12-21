@@ -331,6 +331,9 @@ class Run:
     archived_at: str | None = None
     """When the finished run (with its family) was archived: left out of the runs list, still
     served by id. None while shown."""
+    again_from: dict[str, Any] | None = None
+    """The run this one runs again (ADR 0038): `run_id`, `name` and `workflow_version` of it,
+    `fresh`, the stage made fresh (a Make again), or None, and `at` and `by`."""
     skill_packs: dict[str, str] = field(default_factory=dict)
     """The Skill Packs the run's stages loaded, pack name to version: the world's pins as they
     stood when each stage that loads skills started (the latest, had a pin moved mid-run). The
@@ -358,10 +361,15 @@ class Run:
             for c in [*self.changes, *made]
             if c.kind in RERUNS
         ]
+        if (again := self.again_from) and again.get("fresh"):  # Run Again making it fresh
+            sent.append(Cause(AGAIN, "", again.get("by"), again["at"], again["fresh"]))
         last = max(sent, key=lambda c: c.at, default=None)
         return last if last and last.stage == stage_name else None
 
 
+AGAIN = "again"
+"""The cause of a stage a Run Again makes fresh (ADR 0038): a Make again, salting its key, a
+gate asking again; never a deliberate re-post, which takes a Rerun of the publish stage."""
 RERUNS = ("rerun", "follow_up")
 """The Run Changes that send the run back to a finished stage: a Rerun starts its agents
 afresh, a Follow-up continues their sessions with the person's words (both ADR 0027)."""

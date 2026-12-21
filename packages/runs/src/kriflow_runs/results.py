@@ -31,7 +31,7 @@ from typing import Any
 
 from kriflow_kernel import new_id, scrub
 from kriflow_kernel.hashing import canonical, content_hash, file_digest
-from kriflow_runs.model import Decision, Run, StageDef, StageResult, StandingAnswer
+from kriflow_runs.model import AGAIN, Decision, Run, StageDef, StageResult, StandingAnswer
 from kriflow_runs.ports import Storage
 
 KEY_EXCLUDED = frozenset(
@@ -309,7 +309,7 @@ class Results:
         made["cause"] = None
         if cause:
             made["cause"] = {"kind": cause.kind, "note": cause.note}
-            if cause.kind == "rerun" and not cause.note:
+            if cause.kind in ("rerun", AGAIN) and not cause.note:
                 made["cause"]["salt"] = cause.at  # Make again: a forced fresh make (ADR 0038)
         return scrub.value(made, stage.id, run.id, run.world_id)
 

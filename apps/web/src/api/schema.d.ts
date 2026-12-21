@@ -535,8 +535,34 @@ export interface paths {
          *     `stage` and runs on from there. Every earlier stage must have finished. With `current`
          *     the rest runs on the workflow's current version, keeping the copied stages' work and
          *     gate answers. 409 with the violations when that version fails today's workflow check.
+         *     With `current` on a workflow that opts in to reuse it is Run Again (`/again`), making
+         *     `stage` fresh when it had finished.
          */
         post: operations["fork_api_runs__run_id__fork_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runs/{run_id}/again": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Again
+         * @description Run Again (ADR 0038): a new run of the workflow's current version with this run's
+         *     given inputs; every stage whose key has a result is Reused, every gate whose content
+         *     has a Standing Answer is answered, `fresh_stage` is made fresh. A workflow without
+         *     `reuse` forks onto its current version instead, as before. 409 with the violations when
+         *     that version fails today's workflow check.
+         */
+        post: operations["run_again_api_runs__run_id__again_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5040,10 +5066,19 @@ export interface components {
             last_run_seconds?: number | null;
             /** Archived At */
             archived_at?: string | null;
+            /** Again From */
+            again_from?: {
+                [key: string]: unknown;
+            } | null;
             /** Skill Packs */
             skill_packs?: {
                 [key: string]: string;
             };
+        };
+        /** RunAgain */
+        RunAgain: {
+            /** Fresh Stage */
+            fresh_stage?: string | null;
         };
         /**
          * RunChange
@@ -7313,6 +7348,55 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Fork"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description No such run */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The run is not in a state where this action applies */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_again_api_runs__run_id__again_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunAgain"];
             };
         };
         responses: {

@@ -208,8 +208,8 @@ class SqliteStorage:
         conn.execute(
             "INSERT INTO runs (id, world_id, workflow_id, workflow_version, name, status,"
             " created_at, updated_at, parent_run_id, forked_from_run_id, fork_stage_index,"
-            " promoted_from, budget_usd, baseline, budget_warn_usd, skill_packs)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+            " promoted_from, budget_usd, baseline, budget_warn_usd, again_from, skill_packs)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
             # a Fork keeps what its source's stages loaded: it copies their work
             " (SELECT skill_packs FROM runs WHERE id = ?))",
             (
@@ -228,6 +228,7 @@ class SqliteStorage:
                 run.budget_usd,
                 run.baseline,
                 run.budget_warn_usd,
+                json.dumps(run.again_from) if run.again_from else None,
                 forked_from,
             ),
         )
@@ -881,9 +882,9 @@ class SqliteStorage:
                 RunLink(f["id"], f["world_id"], f["name"], f["workflow_version"] or None)
                 for f in conn.execute(
                     "SELECT id, world_id, name, workflow_version FROM runs"
-                    " WHERE forked_from_run_id = ?"
+                    " WHERE forked_from_run_id = ? OR json_extract(again_from, '$.run_id') = ?"
                     " ORDER BY created_at, id",
-                    (run_id,),
+                    (run_id, run_id),
                 )
             ],
             row["promoted_from"],
@@ -896,6 +897,7 @@ class SqliteStorage:
             forked_by,
             row["budget_warn_usd"],
             archived_at=row["archived_at"],
+            again_from=json.loads(row["again_from"]) if row["again_from"] else None,
             skill_packs=json.loads(row["skill_packs"]) if row["skill_packs"] else {},
         )
 
