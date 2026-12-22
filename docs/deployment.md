@@ -160,8 +160,10 @@ Agent SDK bundles, linked to `/usr/local/bin/claude` for graphify.
 - Once, on the deploy that brings reuse (Disposable Runs, ADR 0038), key the last 30 days of
   runs into each world's Result Store by hand: `docker compose exec -T -e KRIFLOW_API_TOKEN api
   kriflow-backfill` (`--days N` for another window). It keys finished stages whose files still
-  exist and keeps their gates' answers as Standing Answers, prints what it stored, never changes
-  a run and is safe to run again.
+  exist and keeps their gates' answers as Standing Answers, never changes a run and is safe to
+  run again. It runs in the api in the background: the command polls it, shows progress and
+  prints the summary when it is done. Stopped early, run it again to follow the same job;
+  `GET /api/results/backfill` reads it too.
 - Sign-in works natively too: `KRIFLOW_PASSWORD=... uv run uvicorn --factory
   kriflow_api.main:create_app --host 0.0.0.0` puts the Mac on the LAN behind the same sign-in
   page. With no password set or stored there is no sign-in, which is right only on `127.0.0.1`.

@@ -436,9 +436,10 @@ class RunControl:
                     continue
                 if stage.reused_from or not _whole(stage_folder(self.data_dir, run, stage.index)):
                     continue
-                if self.storage.result(world_id, self.results.stage_key(run, stage.index)[0]):
+                keyed = self.results.stage_key(run, stage.index)
+                if self.storage.result(world_id, keyed[0]):
                     continue
-                self.results.record(run, stage.index, spent.get(stage.id, 0.0))
+                self.results.record(run, stage.index, spent.get(stage.id, 0.0), keyed)
                 stages += 1
             last = {d.stage_index: d for d in run.decisions}
             for index, decision in last.items():
