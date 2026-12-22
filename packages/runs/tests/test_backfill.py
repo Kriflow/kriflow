@@ -3,8 +3,11 @@ whose files still exist are keyed into the Result Store, and their gates' answer
 Standing Answers, exactly as recording them live would have. Idempotent, and it never changes
 a run. Real DBOS on SQLite, the Standing Answer tests' fakes."""
 
+from collections import Counter
 from contextlib import closing
+from pathlib import Path
 
+import pytest
 import test_standing
 from test_standing import Maker, at, connector, gate, start, swarm
 
@@ -71,3 +74,27 @@ def test_a_pruned_or_reused_stage_and_a_reused_answer_are_left_out(
     counts = runner.backfill(WORLD, LONG_AGO)
 
     assert counts == {"runs": 2, "stages": 1, "answers": 1}  # write and review of the first
+
+
+def test_each_file_is_read_at_most_twice_however_many_stages_follow_it(
+    runner: Runner, maker: Maker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every stage's key reads the files of every stage before it: a run's frames were read
+    and hashed once per later stage, and its backfill took an hour. Now once for the hash and
+    once to store it."""
+    run = at(runner, start(runner, [swarm(n) for n in "abcde"]).id, "done")
+    forget(runner)
+    runner.results._hashes.clear()  # a fresh process
+    reads: Counter[str] = Counter()
+    read = runner.results._file
+
+    def counted(file: Path, run: Run) -> tuple[str, bool, bytes | None]:
+        reads[file.name] += 1
+        return read(file, run)
+
+    monkeypatch.setattr(runner.results, "_file", counted)
+
+    assert runner.backfill(WORLD, LONG_AGO) == {"runs": 1, "stages": 5, "answers": 0}
+    assert reads["a.md"] == 2, reads
+    assert max(reads.values()) <= 2
+    assert runner.get(run.id) is not None

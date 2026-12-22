@@ -61,6 +61,8 @@ BIGGEST = 10
 # ponytail: files over this size are left as copied (renders, audio); text that names a run
 # folder is far smaller. Raise it if a large text file ever needs its paths moved.
 REWRITE_BYTES = 4 * 1024 * 1024
+HASHES_KEPT = 200_000
+"""How many file hashes a process keeps in memory, about 40 MB."""
 
 Assumed = dict[int, StageResult] | None
 """Stages taken as Reused from these results before they are laid in, by index."""
@@ -173,6 +175,10 @@ class Results:
         self.packs: Callable[[str], dict[str, str]] = lambda _world_id: {}
         """A world's pinned Skill Packs as a swarm stage starting now would load them; set by
         the composition root. A reuse lookup keys a swarm stage with them, as its record will."""
+        self._hashes: dict[tuple[str, int, int], str] = {}
+        """Blob hashes this process worked out, by path, size and mtime: a stage's key reads
+        every earlier stage's files, so without it a run's frames were hashed once per later
+        stage (the backfill took an hour)."""
 
     def blobs(self, world_id: str) -> Path:
         return self.data_dir / "worlds" / world_id / "results" / "blobs"
@@ -194,6 +200,17 @@ class Results:
             self.storage.set_blob_hash(str(file), stat.st_size, stat.st_mtime_ns, known)
         return known, True, None
 
+    def _hash(self, file: Path, run: Run) -> str:
+        """`_file`'s blob hash, worked out once per version of the file. A path names one run,
+        so its normalized bytes, and the hash, change only when the file does."""
+        stat = file.stat()
+        seen = (str(file), stat.st_size, stat.st_mtime_ns)
+        if (known := self._hashes.get(seen)) is None:
+            if len(self._hashes) >= HASHES_KEPT:  # ponytail: drop all, an LRU if it ever matters
+                self._hashes.clear()
+            known = self._hashes[seen] = self._file(file, run)[0]
+        return known
+
     def _files(self, run: Run, index: int, sub: str = "") -> list[tuple[str, Path]]:
         folder = stage_folder(self.data_dir, run, index) / sub
         if not folder.is_dir():
@@ -209,7 +226,7 @@ class Results:
         """The identity of what a stage left in its folder (or its subfolder `sub`): its
         files' paths to blob hashes."""
         found = self._files(run, index, sub)
-        return content_hash({rel: self._file(f, run)[0] for rel, f in found})
+        return content_hash({rel: self._hash(f, run) for rel, f in found})
 
     def _answer_hash(self, run: Run, index: int) -> str:
         decided = [d for d in run.decisions if d.stage_index == index]
@@ -239,7 +256,7 @@ class Results:
         given = run_folder(self.data_dir, run) / "given"
         files = sorted(f for f in given.rglob("*") if f.is_file()) if given.is_dir() else []
         ids: list[Any] = [
-            {"given": f.relative_to(given).as_posix(), "id": self._file(f, run)[0]} for f in files
+            {"given": f.relative_to(given).as_posix(), "id": self._hash(f, run)} for f in files
         ]
         for j in range(index):
             if (found := self._identity(run, j, assumed)) is not None:
@@ -273,7 +290,7 @@ class Results:
         _, j, file = max(found, key=lambda x: x[0])
         if j is not None and run.stages[j].type == "gate" and file.name.startswith("decision"):
             return self._answer_hash(run, j)
-        return self._file(file, run)[0]
+        return self._hash(file, run)
 
     # Keys
 
