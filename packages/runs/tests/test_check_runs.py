@@ -27,8 +27,16 @@ def test_a_check_run_never_pays_and_archives_itself_once_it_passes(
     failed = at(runner, start(runner, check).id, "failed")
     assert maker.made == [] and failed.archived_at is None
     assert "paid tool" in (failed.stages[0].error or "")
-    ended = [e for e in notifier.events if e.type == "run.ended" and e.run_id == failed.id]
-    assert [e.payload["status"] for e in ended] == ["failed"]  # it stays, and tells
+
+    def ended() -> list[str]:  # told just after the status is saved
+        return [
+            e.payload["status"]
+            for e in notifier.events
+            if e.type == "run.ended" and e.run_id == failed.id
+        ]
+
+    test_standing.wait_for(lambda: ended() != [])
+    assert ended() == ["failed"]  # it stays, and tells
 
     at(runner, start(runner, [connector("voice"), connector("render")]).id, "done")  # the seed
     assert maker.made == ["voice", "render"]
