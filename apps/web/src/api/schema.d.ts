@@ -1956,13 +1956,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read
+         * @description The backfill under way, or the last one since the api started.
+         */
+        get: operations["read_api_results_backfill_get"];
         put?: never;
         /**
-         * Backfill
-         * @description Key every world's runs from the last `days` days into its Result Store.
+         * Start
+         * @description Key every world's runs from the last `days` days into its Result Store, in the
+         *     background. A backfill under way is answered as it is, whatever `days`.
          */
-        post: operations["backfill_api_results_backfill_post"];
+        post: operations["start_api_results_backfill_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3157,12 +3162,43 @@ export interface components {
         };
         /** Backfilled */
         Backfilled: {
-            /** Runs */
+            /**
+             * State
+             * @default idle
+             * @enum {string}
+             */
+            state: "idle" | "running" | "done" | "failed";
+            /**
+             * Days
+             * @default 30
+             */
+            days: number;
+            /**
+             * Worlds
+             * @default 0
+             */
+            worlds: number;
+            /**
+             * Runs
+             * @default 0
+             */
             runs: number;
-            /** Stages */
+            /**
+             * Stages
+             * @default 0
+             */
             stages: number;
-            /** Answers */
+            /**
+             * Answers
+             * @default 0
+             */
             answers: number;
+            /** Started At */
+            started_at?: string | null;
+            /** Ended At */
+            ended_at?: string | null;
+            /** Error */
+            error?: string | null;
         };
         /**
          * Call
@@ -10322,7 +10358,27 @@ export interface operations {
             };
         };
     };
-    backfill_api_results_backfill_post: {
+    read_api_results_backfill_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Backfilled"];
+                };
+            };
+        };
+    };
+    start_api_results_backfill_post: {
         parameters: {
             query?: never;
             header?: never;
