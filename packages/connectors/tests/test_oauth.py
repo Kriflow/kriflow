@@ -19,6 +19,7 @@ from kriflow_connectors import (
     Credentials,
     FakeTransport,
     McpTransport,
+    NeedsSetup,
     SqliteStorage,
 )
 from kriflow_connectors.fake_oauth import FakeProvider
@@ -231,8 +232,9 @@ def test_a_revoked_sign_in_is_marked_and_signing_in_again_clears_it(
     provider.lifetime = 0
     sign_in(probe)
     provider.revoke()
-    with pytest.raises(ConnectorError, match="needs its Setup on the Connectors page: account"):
+    with pytest.raises(NeedsSetup, match="needs its Setup on the Connectors page: account") as no:
         env(probe, transport)
+    assert (no.value.sign_in, no.value.wait) == (True, "probe needs sign-in on the Connectors page")
     connector = probe.find("w1", "probe")
     assert connector is not None and probe.sign_in_needed(connector) == ["account"]
     assert probe.missing(connector) == ["account"]
@@ -252,8 +254,9 @@ def test_a_connectors_auth_failure_marks_its_sign_in(
 ) -> None:
     sign_in(probe)
     transport.outputs["probe"] = [ConnectorError("Error executing tool probe: auth_failed: no")]
-    with pytest.raises(ConnectorError):
+    with pytest.raises(NeedsSetup, match="auth_failed: no") as no:  # a stage waits for it
         env(probe, transport)
+    assert (no.value.connector, no.value.sign_in) == ("probe", True)
     connector = probe.find("w1", "probe")
     assert connector is not None and probe.sign_in_needed(connector) == ["account"]
     assert probe.sign_in_needed(probe.find("w2", "probe")) == []  # type: ignore[arg-type]
@@ -262,8 +265,9 @@ def test_a_connectors_auth_failure_marks_its_sign_in(
 def test_another_failure_marks_nothing(probe: Connectors, transport: FakeTransport) -> None:
     sign_in(probe)
     transport.outputs["probe"] = [ConnectorError("probe: the disk is full")]
-    with pytest.raises(ConnectorError):
+    with pytest.raises(ConnectorError) as failed:
         env(probe, transport)
+    assert not isinstance(failed.value, NeedsSetup)  # a stage still fails on it
     assert probe.sign_in_needed(probe.find("w1", "probe")) == []  # type: ignore[arg-type]
 
 

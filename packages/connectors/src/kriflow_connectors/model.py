@@ -126,5 +126,22 @@ class Fixable(ConnectorError):
         self.cause = cause
 
 
+class NeedsSetup(ConnectorError):
+    """The package's Setup misses a required value, or an account it signs in to needs sign-in
+    again (a refused refresh, or the connector reporting `auth_failed`). Nothing it was asked to
+    do was done, so a connector stage waits at a `setup` gate until the Setup is saved instead
+    of failing the run (ADR 0039). `wait` says what for."""
+
+    def __init__(self, message: str, connector: str, sign_in: bool) -> None:
+        super().__init__(message)
+        self.connector = connector
+        self.sign_in = sign_in
+
+    @property
+    def wait(self) -> str:
+        what = "sign-in" if self.sign_in else "its Setup"
+        return f"{self.connector} needs {what} on the Connectors page"
+
+
 class JobCancelled(ConnectorError):
     """The run was aborted while the stage's long job ran, so the job was cancelled."""

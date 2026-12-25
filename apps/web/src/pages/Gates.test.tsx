@@ -1062,6 +1062,35 @@ test("on a phone a post that may have gone out asks Did this post go out?, and e
   await page.viewport(1280, 800);
 });
 
+test("on a phone a stage waiting for a sign-in links to the Connectors page and can try again", async () => {
+  await page.viewport(390, 844);
+  const sent: unknown[] = [];
+  const ask = "youtube needs sign-in on the Connectors page";
+  fakeFetch({
+    "GET /api/worlds": () => Response.json([video]),
+    "GET /api/gates": () => Response.json([gate("setup", { run_id: "run_9", stage_id: "s9", stage_name: "youtube", ask })]),
+    "POST /api/runs/run_9/decision": async (req: Request) => {
+      sent.push(await req.json());
+      return Response.json(run("running", [], { id: "run_9" }));
+    },
+  });
+  const { screen } = await mountAt("/gates");
+  const card = screen.getByTestId("gate-run_9");
+  await expect.element(card.getByRole("heading", { name: "Waiting for a connector" })).toBeVisible();
+  await expect.element(card.getByTestId("gate-ask")).toHaveTextContent(ask);
+  const open = card.getByRole("link", { name: "Open the Connectors page" });
+  await expect.element(open).toHaveAttribute("href", `/worlds/${video.id}/connectors`);
+  await expect.element(card.getByText("Add a note")).not.toBeInTheDocument();
+  for (const name of ["Try again now", "Abort the run"]) {
+    expect(card.getByRole("button", { name }).element().getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  }
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  await card.getByRole("button", { name: "Try again now" }).click();
+  await expect.poll(() => sent).toEqual([{ note: "", choice: "retry" }]);
+  await expect.element(screen.getByText(/You asked it to try again/)).toBeVisible();
+  await page.viewport(1280, 800);
+});
+
 test("Post it now runs the publish again", async () => {
   const sent: unknown[] = [];
   fakeFetch({

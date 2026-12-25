@@ -28,6 +28,7 @@ export const GATE_KIND: Record<Gate["kind"], string> = {
   skill: "Review a skill change",
   approve_items: "Review each item",
   posted: "Did this post go out?",
+  setup: "Waiting for a sign-in",
 };
 
 /** What the run wrote about itself, not something to choose or review. */
@@ -130,6 +131,7 @@ export type Choice =
   | { kind: "items"; retry: boolean }
   | { kind: "posted"; links: string[] }
   | { kind: "post" }
+  | { kind: "retry_setup" }
   | { kind: "review_items"; approve: string[]; sendBack: Record<string, string> }
   | { kind: "budget"; add: number }
   | { kind: "abort" }
@@ -193,6 +195,10 @@ export function decision(gate: Gate, choice: Choice, { note = "", edits = {}, re
     body.choice = "posted";
     body.links = choice.links;
     return { send: () => decide(gate.run_id, body), said: "You said it posted" };
+  }
+  if (choice.kind === "retry_setup") {
+    body.choice = "retry";
+    return { send: () => decide(gate.run_id, body), said: "You asked it to try again" };
   }
   if (choice.kind === "post") {
     body.choice = "post";

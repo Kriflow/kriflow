@@ -93,6 +93,15 @@ def test_each_run_event_has_generic_copy_and_a_deep_link() -> None:
 
     budget = message(event("gate.opened", **{**GATE, "kind": "budget", "ask": ""}), "s")
     assert budget is not None and budget.kind == "budget" and "budget is spent" in budget.body
+    setup = message(
+        event(
+            "gate.opened",
+            **{**GATE, "kind": "setup", "ask": "youtube needs sign-in on the Connectors page"},
+        ),
+        "s",
+    )
+    assert setup is not None and (setup.kind, setup.title) == ("gates", "Weekly is waiting")
+    assert setup.body == "youtube needs sign-in on the Connectors page. It goes on once done."
     warn = message(event("budget.warning", spent_usd=8, budget_usd=10), None)
     assert warn is not None and warn.body == "Spent $8.00 of $10.00. It pauses at 100 percent."
     failed = message(event("run.ended", status="failed"), None)

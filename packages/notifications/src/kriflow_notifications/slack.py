@@ -26,6 +26,10 @@ def message(event: Event, base_url: str) -> str | None:
         ask = f" {_esc(p['ask'])}" if p.get("ask") else ""
         if p.get("kind") == "budget":
             return f"{name} is paused, its budget is spent.{ask} <{base}/gates|Add money or abort>"
+        if p.get("kind") == "setup":  # a connector needs sign-in or its Setup
+            why = _esc(p.get("ask") or "a connector needs its Setup")
+            goes_on = "It goes on by itself once that is done."
+            return f"{name} is waiting: {why}. {goes_on} <{base}/gates|Open it>"
         stage = _esc(p.get("stage") or "")
         return f"{name} is waiting on you at gate {stage}.{ask} <{base}/gates|Answer the gate>"
     if event.type == "budget.warning":

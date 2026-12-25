@@ -414,7 +414,10 @@ the field's `env`: one with five minutes or less left is refreshed first, keepin
 refresh token. A refresh the provider refuses (revoked, or the app's secret changed) marks the
 field **Needs sign-in**, and so does a connector reporting an auth failure: a tool error whose
 message holds the word `auth_failed`, as `raise ToolError("auth_failed: token revoked")` does in
-the Python MCP SDK. Signing in again clears it. Tokens are never logged.
+the Python MCP SDK. Signing in again clears it. Tokens are never logged. A connector stage that
+meets either, or a required value left empty, waits at a `setup` gate until the sign-in or Setup
+is saved, then runs again by itself (see [Gates](runs.md#gates)); the Connectors service raises
+`NeedsSetup`, a `ConnectorError`, for it.
 
 A package can finish its own sign-in (ADR 0029), for a provider whose flow ends past the token
 exchange, as Meta's does with a long-lived token swapped for a Page's. With `finish = true` in

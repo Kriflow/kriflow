@@ -48,6 +48,17 @@ def test_each_notification_says_what_happened_with_a_deep_link() -> None:
     assert slack.message(paused, BASE) == (
         f"*Weekly short* is paused, its budget is spent. Add $5? <{GATES}|Add money or abort>"
     )
+    waits = event(
+        "gate.opened",
+        name="Weekly short",
+        stage="youtube",
+        kind="setup",
+        ask="youtube needs sign-in on the Connectors page",
+    )
+    assert slack.message(waits, BASE) == (
+        "*Weekly short* is waiting: youtube needs sign-in on the Connectors page. It goes on"
+        f" by itself once that is done. <{GATES}|Open it>"
+    )
     assert slack.message(warned, BASE) == (
         "*Weekly short* has spent $4.10 of its $5.00 budget. It pauses at 100 percent."
         f" <{RUN}|Open the run>"

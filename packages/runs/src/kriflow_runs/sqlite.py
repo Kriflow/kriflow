@@ -14,7 +14,6 @@ from kriflow_kernel.sqlite import connect
 from kriflow_runs.lists import release
 from kriflow_runs.machine import MAX_SEND_BACKS, Illegal, RunState
 from kriflow_runs.model import (
-    POSTED,
     RERUNS,
     AppliedChange,
     Decision,
@@ -27,6 +26,7 @@ from kriflow_runs.model import (
     StageDef,
     StageResult,
     StandingAnswer,
+    connector_gate,
     items_gate,
 )
 
@@ -573,8 +573,8 @@ class SqliteStorage:
                 limit = int(config.get("max_send_backs") or MAX_SEND_BACKS)
                 kind = config.get("kind") or "approve"
                 ask = config.get("ask") or ""
-                if g["type"] == "connector":  # its publish could not tell whether it posted
-                    kind, ask = POSTED, g["error"] or ""
+                if g["type"] == "connector":  # its publish was unsure, or it needs Setup
+                    kind, ask = connector_gate(g["error"])
                 if g["type"] == "workflow":  # a fan-out stage raised its items gate
                     views = [v for _, v in _items(conn, g["run_id"], g["idx"], None)]
                     kind, ask = items_gate(config, views)

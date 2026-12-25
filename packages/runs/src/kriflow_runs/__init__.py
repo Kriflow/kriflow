@@ -47,6 +47,7 @@ from kriflow_runs.model import (
     StageDef,
     StageResult,
     StandingAnswer,
+    setup_wait,
 )
 from kriflow_runs.ports import Notifier, Storage
 from kriflow_runs.results import KEY_EXCLUDED, Facts, Results
@@ -129,6 +130,7 @@ __all__ = [
     "WorldList",
     "WorldLists",
     "queue_name",
+    "setup_wait",
     "slot_queue",
     "artifact_type",
     "run_folder",

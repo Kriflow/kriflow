@@ -3,6 +3,7 @@ Connector Packages installed for the whole install."""
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
@@ -320,7 +321,14 @@ class SignInStart(BaseModel):
     """Where the provider sends it back: register this with the provider's app."""
 
 
-def router(connectors: Connectors, worlds: Worlds, workflows: Workflows) -> APIRouter:
+def router(
+    connectors: Connectors,
+    worlds: Worlds,
+    workflows: Workflows,
+    setup_saved: Callable[[], None] = lambda: None,
+) -> APIRouter:
+    """`setup_saved` is told when a package's Setup was saved or a sign-in finished, so the
+    stages waiting for it run again."""
     api = APIRouter(prefix="/api", tags=["connectors"])
     packages = connectors.packages
 
@@ -626,6 +634,7 @@ def router(connectors: Connectors, worlds: Worlds, workflows: Workflows) -> APIR
             raise HTTPException(422, str(exc)) from exc
         if check is not None and not check.ok:
             raise HTTPException(422, f"Not saved. The test said: {check.message}")
+        setup_saved()
         return SavedSetup(**setup_view(world_id, name, version).model_dump(), check=check)
 
     def session_digest(request: Request) -> str:
@@ -685,6 +694,7 @@ def router(connectors: Connectors, worlds: Worlds, workflows: Workflows) -> APIR
             return RedirectResponse(
                 back + urlencode({"sign_in_error": f"Not signed in. {exc}"}), 303
             )
+        setup_saved()
         return RedirectResponse(back + urlencode({"sign_in": pending["name"]}), 303)
 
     @api.get("/stages/{stage_id}/call")

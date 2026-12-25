@@ -76,6 +76,7 @@ const KIND_CHIP: [Gate["kind"], string][] = [
   ["budget", "Budget"],
   ["skill", "Skill"],
   ["posted", "Posted?"],
+  ["setup", "Sign-in"],
 ];
 
 /** Whole dollars without cents, for the budget's preset chips and its button. */
@@ -680,6 +681,8 @@ export function GateCard({
         ? pressed === "post"
           ? { kind: "post" }
           : { kind: "posted", links }
+        : gate.kind === "setup"
+        ? { kind: "retry_setup" }
         : gate.kind === "budget"
         ? { kind: "budget", add: Number(fields.get("add")) }
         : target
@@ -727,7 +730,7 @@ export function GateCard({
   // gate's form through its `form` attribute. A budget gate takes no note, nor an approve items
   // gate: each send-back has its own. Asking the run is its own section below the answer, so the
   // two boxes are never side by side.
-  const noteless = gate.kind === "budget" || gate.kind === "approve_items";
+  const noteless = gate.kind === "budget" || gate.kind === "approve_items" || gate.kind === "setup";
   const more = !noteless && (
     <details className="gate-more">
       <summary>Add a note</summary>
@@ -782,6 +785,7 @@ export function GateCard({
         </p>
       )}
       {gate.kind === "posted" && <h3 className="gate-title">Did this post go out?</h3>}
+      {gate.kind === "setup" && <h3 className="gate-title">Waiting for a connector</h3>}
       <GateQuestion ask={gate.ask} />
       {/* Holds the evidence's place while it loads, so the form below does not jump down. */}
       {shows && artifacts === null && (
@@ -921,6 +925,20 @@ export function GateCard({
                   <button type="button" className="danger" onClick={abort} disabled={busy}>
                     Abort the run
                   </button>
+                </>
+              )}
+              {gate.kind === "setup" && (
+                <>
+                  <Link to="/worlds/$worldId/connectors" params={{ worldId: gate.world_id }} className="button primary">
+                    Open the Connectors page
+                  </Link>
+                  <button type="submit" form={formId} disabled={busy}>
+                    Try again now
+                  </button>
+                  <button type="button" className="danger" onClick={abort} disabled={busy}>
+                    Abort the run
+                  </button>
+                  <span className="faint">Nothing failed: it goes on by itself once the sign-in or Setup is saved there.</span>
                 </>
               )}
               {gate.kind === "posted" && (
