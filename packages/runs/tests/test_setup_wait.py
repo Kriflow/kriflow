@@ -8,7 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from kriflow_runs import Illegal, Pinned, Run, Runner, SqliteStorage, StageDef, WorldLists
+from kriflow_runs import (
+    Illegal,
+    Pinned,
+    Run,
+    RunLink,
+    Runner,
+    SqliteStorage,
+    StageDef,
+    WorldLists,
+)
 from kriflow_runs.model import setup_wait
 from runs_fakes import FakeConnector, FakeNotifier, wait_for
 
@@ -131,8 +140,13 @@ def test_a_child_waiting_for_sign_in_keeps_its_entry_and_counts_no_failure(
     query |= {"on_finish": "made"}
     fan = StageDef("each", "workflow", {"from_list": query, "runs": "wf_short", "as_": "item.md"})
     parent = runner.start(WORLD, "wf_p", 1, "Pilot", [fan])
-    wait_for(lambda: bool(fetch(runner, parent.id).stages[0].items), 20)
-    child = fetch(runner, parent.id).stages[0].items[0].child
+
+    def linked() -> RunLink | None:  # an Item is listed before its child run is linked
+        items = fetch(runner, parent.id).stages[0].items
+        return items[0].child if items else None
+
+    wait_for(lambda: linked() is not None, 20)
+    child = linked()
     assert child is not None
     at(runner, child.id, "waiting_gate")
     entry = lists.get(WORLD, "topics", "t-a")
