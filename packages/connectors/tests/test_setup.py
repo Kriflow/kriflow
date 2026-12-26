@@ -16,6 +16,7 @@ from kriflow_connectors import (
     Credentials,
     FakeTransport,
     McpTransport,
+    NeedsSetup,
     SqliteStorage,
 )
 from kriflow_connectors.packages import MANIFEST, read_manifest
@@ -173,8 +174,10 @@ def test_a_package_without_its_required_values_does_not_start(
     connector = probe.find("w1", "probe")
     assert connector is not None and connector.credentials == ["PROBE_KEY"]
     assert probe.missing(connector) == ["api_key"]
-    with pytest.raises(ConnectorError, match="needs its Setup on the Connectors page: api_key"):
+    with pytest.raises(NeedsSetup, match="needs its Setup on the Connectors page: api_key") as no:
         probe.run_stage("w1", "r", "s", {"calls": "probe"})
+    assert (no.value.connector, no.value.sign_in) == ("probe", False)
+    assert no.value.wait == "probe needs its Setup on the Connectors page"
     probe.save_setup("w1", "probe", {"api_key": "k"}, {})
     assert probe.missing(connector) == []
     assert "PROBE_KEY" in probe.secret_names("w1")

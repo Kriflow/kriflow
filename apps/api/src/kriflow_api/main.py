@@ -82,6 +82,7 @@ from kriflow_connectors import (
     Fixable,
     JobCancelled,
     McpTransport,
+    NeedsSetup,
     Packages,
     Unsure,
     accepts_login,
@@ -134,6 +135,7 @@ from kriflow_runs import (
     StageDef,
     StageResult,
     WorldLists,
+    setup_wait,
 )
 from kriflow_runs import MIGRATIONS as RUNS_MIGRATIONS
 from kriflow_runs import SqliteStorage as RunStorage
@@ -1138,6 +1140,8 @@ def create_app(
         shown = registry.publish_preview(run.world_id, config, metadata, confirmed, recorded)
         assert shown is not None  # is_publish above
         made = registry.call_for(stage_id)  # a call finished: what it posted is recorded as is
+        if called is not None and not (made and made.status == "done"):
+            registry.require_setup(called)  # a missing sign-in waits; other problems fail it
         if shown["problems"] and not (
             made and made.status == "done" and made.visit == run.send_backs
         ):
@@ -1215,6 +1219,9 @@ def create_app(
                 call_connector(run, stage_id, stage)
         except Unsure as exc:  # it waits at the "Did this post go out?" gate with this question
             return str(exc)
+        except NeedsSetup as exc:  # nothing was done: it waits for the Setup, not failing the run
+            log.warning("run %s waits at %s: %s", run.id, stage.name, exc)
+            return setup_wait(exc.wait)
         except JobCancelled as exc:  # stopped as agents are, so the run ends aborted, not failed
             raise OverBudget(str(exc)) from exc
         finally:
@@ -1512,7 +1519,19 @@ def create_app(
         feeds.notices,
     )
 
+    def setup_ready(world_id: str, name: str) -> bool:
+        found = registry.find(world_id, name)
+        return found is not None and not registry.missing(found)
+
+    def resume_setup_waits() -> None:
+        """Stages waiting for a connector's Setup run again once it is complete."""
+        try:
+            runner.resume_setup_waits(setup_ready)
+        except Exception:
+            log.exception("could not run the stages waiting for Setup again")
+
     def upkeep_once() -> None:
+        resume_setup_waits()  # a Setup fixed while the api was down, or off the Connectors page
         upkeep.record_outcomes(world_svc, memory, registry, clock(), outcome_notices)
         upkeep.prune(world_svc, memory, clock())
         upkeep.sweep_results(world_svc, runner.results, clock())
@@ -1652,7 +1671,7 @@ def create_app(
         Each note names its run, top run, stage, package and since (Unix seconds)."""
         return resources.snapshot(registry.packages.sandbox.resources)
 
-    app.include_router(connectors.router(registry, world_svc, workflow_svc))
+    app.include_router(connectors.router(registry, world_svc, workflow_svc, resume_setup_waits))
 
     def run_label(run_id: str, stage_id: str) -> tuple[str, str] | None:
         run = runner.get(run_id)

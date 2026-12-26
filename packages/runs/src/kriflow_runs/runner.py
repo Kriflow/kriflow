@@ -87,12 +87,12 @@ from kriflow_runs.machine import (
     transition,
 )
 from kriflow_runs.model import (
-    POSTED,
     Item,
     ItemView,
     Pinned,
     Run,
     StageDef,
+    connector_gate,
     fans,
     items_gate,
     safe_key,
@@ -1506,8 +1506,8 @@ def _save(run_id: str, state: RunState, error: str | None, gate_opened: bool) ->
         _, stage = runner.storage.stage_def(run_id, index)
         shown = runner.preview_after(run, index)
         kind, ask = stage.config.get("kind") or "approve", stage.config.get("ask") or ""
-        if stage.type == "connector":  # its publish could not tell whether it posted
-            kind, ask = POSTED, error or ""
+        if stage.type == "connector":  # its publish was unsure, or its connector needs Setup
+            kind, ask = connector_gate(error)
         if stage.type == "workflow":  # a fan-out stage whose Items settled: failed or to review
             views = [v for _, v in runner.storage.items(run_id, index)]
             kind, ask = items_gate(stage.config, views)

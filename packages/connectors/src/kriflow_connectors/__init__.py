@@ -56,6 +56,7 @@ from kriflow_connectors.model import (
     HealthCheck,
     JobCancelled,
     KeyCheck,
+    NeedsSetup,
     Tool,
     Unsure,
 )
@@ -113,6 +114,7 @@ __all__ = [
     "Logins",
     "ManifestError",
     "McpTransport",
+    "NeedsSetup",
     "Package",
     "Packages",
     "SetupStore",
@@ -1040,7 +1042,8 @@ class Connectors:
                     return answer
                 except ConnectorError as exc:
                     if marks and connector.version is not None and oauth.is_auth_failure(str(exc)):
-                        self._needs_sign_in(connector)
+                        if self._needs_sign_in(connector):  # a stage waits for the sign-in
+                            raise NeedsSetup(str(exc), connector.name, sign_in=True) from exc
                     raise
                 finally:
                     report()
@@ -1297,8 +1300,11 @@ class Connectors:
                 self.on_blocked(connector, None, lines)
         self._watched = [(c, w) for c, w in self._watched if w.folder.is_dir()]
 
-    def _needs_sign_in(self, connector: Connector) -> None:
+    def _needs_sign_in(self, connector: Connector) -> bool:
+        """Mark each of the package's oauth fields signed in for sign-in again; False when it
+        has none signed in, so no sign-in can fix the failure."""
         assert connector.world_id is not None
+        marked_any = False
         with self._tokens:
             shared, world = self.setups.values(connector.name, connector.world_id)
             for f in connector.manifest.get("config", []):
@@ -1309,9 +1315,11 @@ class Connectors:
                     self.setups.put_value(
                         connector.name, self._token_world(connector, f), f["key"], marked
                     )
+                    marked_any = True
                     log.warning(
                         "%s reported an auth failure: %s needs sign-in", connector.name, f["key"]
                     )
+        return marked_any
 
     def find(
         self, world_id: str, name: str, pins: Mapping[str, str] | None = None
@@ -1490,6 +1498,11 @@ class Connectors:
         kept = {n for c in self.storage.world_connectors() for n in c.credentials}
         self.credentials.remove(moved - kept)
 
+    def require_setup(self, connector: Connector) -> None:
+        """Raise NeedsSetup when the package could not start for its Setup, as `_env` does."""
+        if connector.version is not None:
+            self._env(connector)
+
     def missing(self, connector: Connector) -> list[str]:
         """The keys of the package's required Setup fields that resolve to nothing in its
         world."""
@@ -1595,8 +1608,13 @@ class Connectors:
                 connector, *self.setups.values(connector.name, connector.world_id)
             )
             if complete and (gaps := setup.missing(connector.manifest, resolved)):
-                raise ConnectorError(
-                    f"{connector.name} needs its Setup on the Connectors page: {', '.join(gaps)}"
+                oauth_keys = {
+                    f["key"] for f in setup.fields(connector.manifest) if f["type"] == "oauth"
+                }
+                raise NeedsSetup(
+                    f"{connector.name} needs its Setup on the Connectors page: {', '.join(gaps)}",
+                    connector.name,
+                    sign_in=any(k in oauth_keys for k in gaps),
                 )
             return setup.environment(connector.manifest, resolved, self.data_dir)
         values = extra or {}

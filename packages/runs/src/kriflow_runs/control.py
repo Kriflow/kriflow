@@ -50,6 +50,7 @@ from kriflow_runs.model import (
     POSTED,
     POSTED_CHOICES,
     RERUNS,
+    SETUP,
     AppliedChange,
     ChangeProposal,
     Decision,
@@ -63,6 +64,7 @@ from kriflow_runs.model import (
     RunLink,
     RunStageView,
     StageDef,
+    connector_gate,
     fans,
 )
 from kriflow_runs.ports import Notifier, Storage
@@ -828,8 +830,10 @@ class RunControl:
         kind = stage.config.get("kind") or "approve"
         if stage.type == "workflow":
             kind = "approve_items" if stage.config.get("approve") else "items"
-        if stage.type == "connector":
-            kind = POSTED
+        if stage.type == "connector":  # a publish that was unsure, or a connector needing Setup
+            kind = connector_gate(run.stages[index].error)[0]
+        if kind == SETUP and choice != "retry":
+            raise ValueError("a gate waiting for Setup takes choice retry, or an abort")
         if kind == POSTED and choice not in POSTED_CHOICES:
             raise ValueError("a 'Did this post go out?' gate takes choice posted or post")
         if kind == "items" and choice not in ITEMS_CHOICES:
@@ -861,7 +865,7 @@ class RunControl:
                 times = "once" if limit == 1 else f"{limit} times"
                 raise Illegal(f"already sent back {times}; approve or abort")
             event: RunEvent = SentBack(index, targets[0])
-        elif (kind == "items" and choice == "retry") or kind == POSTED:
+        elif (kind == "items" and choice == "retry") or kind in (POSTED, SETUP):
             event = ItemsRetried(index)
         else:
             event = GateAnswered(index)
@@ -1625,6 +1629,31 @@ class RunControl:
             return f"{spent} It resumes once money is added."
         return None
 
+    def resume_setup_waits(self, ready: Callable[[str, str], bool]) -> list[str]:
+        """Run again each connector stage waiting at a `setup` gate whose connector
+        `ready(world id, connector name)` says has its Setup now, as budget gates go on once money
+        is added: after a Setup is saved or a sign-in finished, and on each upkeep, so a fix
+        made while the api was down, or off the Connectors page, counts too. The runs it
+        resumed. A failed check or send leaves that gate waiting for the next."""
+        resumed = []
+        for gate in self.storage.open_gates():
+            if gate.kind != SETUP:
+                continue
+            try:
+                calls = str(
+                    self.storage.stage_def(gate.run_id, gate.stage_index)[1].config["calls"]
+                )
+                if ready(gate.world_id, calls):
+                    self._send(
+                        gate.run_id, {"action": "decide", "index": gate.stage_index, "retry": True}
+                    )
+                    resumed.append(gate.run_id)
+            except Exception:
+                log.exception(
+                    "run %s: could not run its stage waiting for Setup again", gate.run_id
+                )
+        return resumed
+
     def set_budget(self, run_id: str, usd: float) -> Run:
         """Set the Budget of the run's family (held by its top run) to `usd`. Every run of the
         family waiting at a budget gate goes on. Raises ValueError unless `usd` is above what
@@ -2047,6 +2076,8 @@ def decision_markdown(run: Run, decision: Decision) -> str:
     elif decision.kind == POSTED:
         said = "It posted" if decision.choice == "posted" else "Post it now"
         outcome = f"Asked whether the post went out: {said}."
+    elif decision.kind == SETUP:
+        outcome = "Tried again after the Setup."
     elif decision.kind == "skill":
         outcome = f"Skill proposal {decision.choice or 'approved'}."
     else:

@@ -75,6 +75,27 @@ POSTED = "posted"
 tell whether it posted. Its choices: `posted` (the links a person found are recorded) or `post`
 (post again, under a new key); either runs the stage again. Abort ends the run as at any gate."""
 POSTED_CHOICES = ("posted", "post")
+SETUP = "setup"
+"""The kind of the gate a connector stage waits at when its connector needs its Setup or a
+sign-in again on the Connectors page: nothing was called. Saving that Setup or finishing the
+sign-in runs the stage again by itself (RunControl.resume_setup_waits); choice `retry` runs it
+again now, and Abort ends the run as at any gate. A connector stage answers it with
+`setup_wait`."""
+_SETUP_WAIT = "waiting: "
+
+
+def setup_wait(why: str) -> str:
+    """What a connector stage answers to wait at a `setup` gate saying `why`, in place of a
+    `posted` gate's question. Kept as the waiting stage's error, so it reads plainly there."""
+    return _SETUP_WAIT + why
+
+
+def connector_gate(error: str | None) -> tuple[str, str]:
+    """The kind and ask of the gate a connector stage waits at, from the question it answered,
+    which its stage keeps as its error: `setup` or `posted`."""
+    if error and error.startswith(_SETUP_WAIT):
+        return SETUP, error.removeprefix(_SETUP_WAIT)
+    return POSTED, error or ""
 
 
 def items_gate(config: dict[str, Any], items: list[ItemView]) -> tuple[str, str]:

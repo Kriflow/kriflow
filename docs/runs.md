@@ -181,6 +181,16 @@ it may send the run back to. The web skin shows it at `/gates` and renders each 
   Only the note of the send-back that caused this visit reaches a stage: a later stage that
   reruns because the send-back named an earlier one gets no note, not an older one of its own.
 - `confirm` takes a plain yes before anything goes out.
+- `setup` is no decision: a connector stage whose package needs its Setup or a sign-in again (a
+  required value missing, a refresh the provider refused, or the connector reporting
+  `auth_failed`) waits here instead of failing the run, its `ask` saying which, as
+  `youtube needs sign-in on the Connectors page`. Nothing was called. The run keeps its Entries
+  and counts no failure, the wait survives a restart, and `gate.opened` with kind `setup` reaches
+  the Notifier once per wait. Saving that package's Setup or finishing its sign-in on the
+  Connectors page runs every stage waiting for it again by itself (`RunControl.resume_setup_waits`),
+  and so does each upkeep, from launch on, for a Setup fixed while the api was down or off the
+  page. `{"choice": "retry"}` runs it again at once; abort ends the run as at any gate. Every other
+  connector error fails the stage as before.
 
 `POST /api/runs/<id>/decision` with `{"choice", "note", "send_back_to"}` answers the gate. Every
 decision is a markdown artifact with frontmatter in the stage folder,

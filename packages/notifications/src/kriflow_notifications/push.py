@@ -166,6 +166,9 @@ def message(event: Event, gate_id: str | None) -> Message | None:
         if p.get("kind") == "budget":
             body = p.get("ask") or "Its budget is spent. Add money or abort."
             return Message("budget", f"{name} is paused", body, url, tag, True)
+        if p.get("kind") == "setup":  # a connector needs sign-in or its Setup; nothing to answer
+            body = f"{p.get('ask') or 'A connector needs its Setup'}. It goes on once done."
+            return Message("gates", f"{name} is waiting", body, url, tag, True)
         body = p.get("ask") or f"{p.get('stage') or 'A gate'} is waiting on you."
         return Message("gates", f"{name} needs you", body, url, tag, True)
     if event.type == "budget.warning":

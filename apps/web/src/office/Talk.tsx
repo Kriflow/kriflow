@@ -524,6 +524,15 @@ function choices(
           choose: async () => ((await confirm(abortAsk(gate.run_name, gate.spent_usd, gate.budget_usd))) ? { kind: "abort" } : null),
         },
       ];
+    case "setup": // a connector needs sign-in: it goes on by itself once the Connectors page has it
+      return [
+        { label: "Try again now", cheer: true, choose: () => ({ kind: "retry_setup" }) },
+        {
+          label: "Abort the run",
+          cheer: false,
+          choose: async () => ((await confirm(abortAsk(gate.run_name, gate.spent_usd, gate.budget_usd))) ? { kind: "abort" } : null),
+        },
+      ];
     case "skill": {
       if (!proposal) return [];
       const content = (f: FormData) => String(f.get("skill") ?? proposal.skill?.content ?? "");
