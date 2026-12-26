@@ -77,7 +77,9 @@ def test_a_phone_messages_the_running_stage_from_the_dock(phone: Page, live: dic
     everyone = box.get_by_role("button", name="Everyone working (1)")
     expect(everyone).to_have_attribute("aria-pressed", "true")
     expect(box.get_by_role("button", name=re.compile("Worker 1"))).to_be_visible()
-    # Docked on the tab bar: its foot is the tab bar's top.
+    # Docked on the tab bar: its foot is the tab bar's top, once it has risen (bar-up), else a
+    # frame mid-rise measures a pixel off (main CI, 2026-12-22).
+    box.evaluate("e => Promise.all(e.getAnimations().map(a => a.finished))")
     dock, bar = box.bounding_box(), phone.locator(".tabbar").bounding_box()
     assert dock and bar and abs(dock["y"] + dock["height"] - bar["y"]) <= 1
     card = phone.get_by_test_id("stage-panel")
