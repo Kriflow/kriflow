@@ -95,7 +95,9 @@ def _token(field: dict[str, Any], client: tuple[str, str], form: dict[str, str])
         data = answer.json()
     except ValueError:
         data = {}
-    if answer.status_code in (400, 401) and data.get("error"):
+    # an outage, which TikTok answers with a 400 as well, is not a refusal
+    refused = data.get("error") not in (None, "temporarily_unavailable", "server_error")
+    if answer.status_code in (400, 401) and refused:
         # invalid_grant: revoked or expired; invalid_client: the app's id or secret changed
         raise SignInNeeded(f"{field['label']}: the provider said {data['error']}")
     if answer.status_code != 200 or not isinstance(data.get("access_token"), str):
