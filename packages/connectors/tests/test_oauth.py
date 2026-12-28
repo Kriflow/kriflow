@@ -283,6 +283,19 @@ def test_an_unreachable_token_endpoint_is_an_error_not_a_reauth(
     assert probe.sign_in_needed(probe.find("w1", "probe")) == []  # type: ignore[arg-type]
 
 
+def test_a_provider_outage_is_an_error_not_a_reauth(
+    probe: Connectors, transport: FakeTransport, provider: FakeProvider
+) -> None:
+    provider.lifetime = 0
+    sign_in(probe)
+    provider.down = True
+    with pytest.raises(ConnectorError, match="the sign-in server answered 400"):
+        env(probe, transport)
+    assert probe.sign_in_needed(probe.find("w1", "probe")) == []  # type: ignore[arg-type]
+    provider.down = False
+    assert env(probe, transport)["PROBE_TOKEN"]  # the next start refreshes as before
+
+
 def test_a_real_mcp_tool_error_reports_the_auth_failure(
     tmp_path: Path, db: Path, provider: FakeProvider
 ) -> None:

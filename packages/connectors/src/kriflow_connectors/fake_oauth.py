@@ -24,6 +24,8 @@ class FakeProvider:
         """The `expires_in` of each access token it issues."""
         self.deny = False
         """When set, the operator says no at the consent screen."""
+        self.down = False
+        """When set, the token endpoint answers 400 `temporarily_unavailable`."""
         self.codes: dict[str, dict[str, str]] = {}
         self.refresh_tokens: set[str] = set()
         self.access_tokens: set[str] = set()
@@ -54,6 +56,8 @@ class FakeProvider:
                 length = int(self.headers.get("Content-Length", 0))
                 f = {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
                 provider.grants.append(f.get("grant_type", ""))
+                if provider.down:
+                    return self._send(400, {"error": "temporarily_unavailable"})
                 if (f.get("client_id"), f.get("client_secret")) != provider.client:
                     return self._send(401, {"error": "invalid_client"})
                 if f.get("grant_type") == "authorization_code":
